@@ -2317,6 +2317,79 @@ class TestTaxXmlToExcel(unittest.TestCase):
         self.assertIn(id(m_old), dups_m)
         self.assertEqual([d.file_name for d in filter_latest_ntnn_declarations([m_old, m_new])], ["ntnn_0723_v2.xml"])
 
+    def test_v17_phan_tich_rui_ro_tt156_vs_tt80_and_bctc_kqkd_fallback(self) -> None:
+        """
+        Khóa cứng công thức trên PhanTich_RuiRo & GDLK_30EBITDA:
+        1. Năm <= 2020 (TT156 trên BCHDKD có cả '[01]', '[04]'=Chiết khấu TM=0, '[18]'=LN khác):
+           TUYỆT ĐỐI phải nhặt dòng '[01]' (dòng 5) cho Doanh thu bán hàng, KHÔNG ĐƯỢC nhặt nhầm '[04]' (dòng 8 = 0)!
+        2. Năm >= 2021 (TT80 trên BCHDKD bắt đầu từ '[04]' ở dòng 5): nhặt đúng '[04]'.
+        3. Năm chỉ có BCTC (PL_KQHDSXKD) mà chưa có 03/TNDN (hoặc 03-1A trống = 0): tự động nhặt công thức từ PL_PL_KQHDSXKD!
+        """
+        from excel_exporter import export_to_excel
+        from tax_parser import TaxDeclaration
+
+        # Năm 2020 (TT156): [01] Doanh thu = 5 tỷ, [04] Chiết khấu TM = 0, [10] Giá vốn = 3 tỷ, [15] LN thuần = 800tr, [18] LN khác = 10tr
+        d_tndn_2020 = TaxDeclaration(
+            file_path="tndn_2020.xml", file_name="tndn_2020.xml", tax_type="TNDN", ma_tkhai="03",
+            mst="0100000088", ten_nnt="CTY MAU", ky_kkhai="2020",
+            tu_ngay=datetime.date(2020, 1, 1), den_ngay=datetime.date(2020, 12, 31),
+            ngay_lap=datetime.date(2021, 3, 20), so_lan="0",
+            kqkd_indicators={
+                "ct01": 5_000_000_000, "ct03": 0, "ct04": 0, "ct10": 3_000_000_000,
+                "ct11": 500_000_000, "ct12": 600_000_000, "ct13": 100_000_000,
+                "ct14": 80_000_000, "ct15": 800_000_000, "ct16": 20_000_000,
+                "ct17": 10_000_000, "ct18": 10_000_000, "ct19": 810_000_000,
+            },
+        )
+        # Năm 2022 (TT80): [04] Doanh thu = 8 tỷ, [13] Giá vốn = 5 tỷ, [18] LN thuần = 1.2 tỷ
+        d_tndn_2022 = TaxDeclaration(
+            file_path="tndn_2022.xml", file_name="tndn_2022.xml", tax_type="TNDN", ma_tkhai="892",
+            mst="0100000088", ten_nnt="CTY MAU", ky_kkhai="2022",
+            tu_ngay=datetime.date(2022, 1, 1), den_ngay=datetime.date(2022, 12, 31),
+            ngay_lap=datetime.date(2023, 3, 25), so_lan="0",
+            kqkd_indicators={
+                "ct04": 8_000_000_000, "ct06": 0, "ct13": 5_000_000_000,
+                "ct14": 700_000_000, "ct15": 900_000_000, "ct16": 200_000_000,
+                "ct17": 150_000_000, "ct18": 1_200_000_000, "ct19": 30_000_000, "ct20": 5_000_000, "ct22": 1_225_000_000,
+            },
+        )
+        # Năm 2023: Chỉ có BCTC (kèm PL_KQHDSXKD có Doanh thu 01 = 10 tỷ), thiếu tờ khai 03/TNDN!
+        d_bctc_2023 = TaxDeclaration(
+            file_path="bctc_2023.xml", file_name="bctc_2023.xml", tax_type="BCTC", ma_tkhai="684",
+            mst="0100000088", ten_nnt="CTY MAU", ky_kkhai="2023",
+            tu_ngay=datetime.date(2023, 1, 1), den_ngay=datetime.date(2023, 12, 31),
+            ngay_lap=datetime.date(2024, 3, 25), so_lan="0",
+            indicators={"131_cuoi": 1_000_000_000, "411_cuoi": 2_000_000_000},
+            appendices={
+                "PL_KQHDSXKD": [
+                    {"ma_chi_tieu": "01", "ten_chi_tieu": "Doanh thu", "thuyet_minh": "", "nam_nay": 10_000_000_000, "nam_truoc": 8_000_000_000},
+                    {"ma_chi_tieu": "11", "ten_chi_tieu": "Giá vốn", "thuyet_minh": "", "nam_nay": 6_000_000_000, "nam_truoc": 5_000_000_000},
+                ]
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = os.path.join(tmpdir, "out_ptrr.xlsx")
+            export_to_excel([d_tndn_2020, d_tndn_2022, d_bctc_2023], out_file, include_appendices=True)
+            wb = openpyxl.load_workbook(out_file)
+            ws_kq = wb["BCHDKD"]
+            ws_pt = wb["PhanTich_RuiRo"]
+
+            # Năm 2020 (dòng 5 trên PhanTich_RuiRo): Doanh thu cột C5 BẮT BUỘC trỏ vào dòng 5 ('[01]' = 5 tỷ) trên BCHDKD, KHÔNG phải dòng 8 ('[04]' = 0)!
+            self.assertEqual(ws_pt["B5"].value, 2020)
+            self.assertEqual(ws_pt["C5"].value, "='BCHDKD'!E5")
+            self.assertEqual(ws_kq["E5"].value, 5_000_000_000)
+            self.assertEqual(ws_pt["F5"].value, "='BCHDKD'!E14")  # Giá vốn [10] ở dòng 14
+
+            # Năm 2022 (dòng 6 trên PhanTich_RuiRo): Doanh thu trỏ vào khối TT80 dòng 5 ('[04]' = 8 tỷ)
+            self.assertEqual(ws_pt["B6"].value, 2022)
+            self.assertEqual(ws_pt["C6"].value, "='BCHDKD'!J5")
+            self.assertEqual(ws_kq["J5"].value, 8_000_000_000)
+
+            # Năm 2023 (dòng 7 trên PhanTich_RuiRo): Tự động fallback công thức sang PL_PL_KQHDSXKD (= 10 tỷ), KHÔNG BẰNG 0!
+            self.assertEqual(ws_pt["B7"].value, 2023)
+            self.assertIn("KQHDSXKD'!", str(ws_pt["C7"].value))
+
 
 if __name__ == "__main__":
     unittest.main()

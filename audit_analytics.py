@@ -366,28 +366,69 @@ def write_sheet_kiem_soat_gtgt(
     return ws
 
 
+def _scan_bctc_kqkd_coords(wb: openpyxl.Workbook) -> Tuple[Optional[str], Dict[int, Dict[str, Tuple[str, float]]]]:
+    """
+    Dò tọa độ ô (Năm nay) theo (năm, mã chỉ tiêu 01..60) trên sheet phụ lục Báo cáo KQHĐKD của BCTC ('PL_PL_KQHDSXKD' / 'PL_KQHDSXKD').
+    Dùng làm nguồn dự phòng chuẩn xác khi năm đó thiếu tờ khai 03/TNDN hoặc phụ lục 03-1A/TNDN bằng 0.
+    Trả về: (sheet_name, {year: {code_str: (cell_coord_str, numeric_val)}}).
+    """
+    sname = None
+    for s in wb.sheetnames:
+        if "kqhdsxkd" in s.strip().lower():
+            sname = s
+            break
+    if not sname:
+        return None, {}
+
+    ws = wb[sname]
+    hdrs = [str(ws.cell(1, c).value or "").strip().lower() for c in range(1, ws.max_column + 1)]
+    c_ky = next((i + 1 for i, h in enumerate(hdrs) if "kỳ kê khai" in h or h == "_ky"), None)
+    c_ma = next((i + 1 for i, h in enumerate(hdrs) if h == "mã số" or "mã chỉ tiêu" in h or "ma_chi_tieu" in h), None)
+    c_nn = next((i + 1 for i, h in enumerate(hdrs) if "năm nay" in h or "nam_nay" in h), None)
+    if not (c_ky and c_ma and c_nn):
+        return None, {}
+
+    col_nn_l = get_column_letter(c_nn)
+    out: Dict[int, Dict[str, Tuple[str, float]]] = {}
+    for r in range(2, ws.max_row + 1):
+        ky_txt = str(ws.cell(r, c_ky).value or "").strip()
+        m = re.search(r"\b(19\d\d|20\d\d)\b", ky_txt)
+        if not m:
+            continue
+        yr = int(m.group(1))
+        raw_cd = str(ws.cell(r, c_ma).value or "").strip().replace("[", "").replace("]", "")
+        if raw_cd.isdigit() and len(raw_cd) == 1:
+            raw_cd = f"0{raw_cd}"
+        if not raw_cd:
+            continue
+        val_nn = _to_float(ws.cell(r, c_nn).value)
+        out.setdefault(yr, {})[raw_cd] = (f"{col_nn_l}{r}", val_nn)
+    return sname, out
+
+
 def _kq_cell_ref(
     kq_sheet: Optional[str],
     kq_coords: Dict[int, Tuple[str, Dict[str, int]]],
     yr: int,
     logical_field: str,
+    wb: Optional[openpyxl.Workbook] = None,
+    bctc_kq_sheet: Optional[str] = None,
+    bctc_kq_coords: Optional[Dict[int, Dict[str, Tuple[str, float]]]] = None,
 ) -> Any:
     """
     Ánh xạ chính xác mã chỉ tiêu trên sheet 'BCHDKD' (Phụ lục 03-1A/TNDN) cho cả 2 thông tư:
-    - TT80/2021 (>=2021): [04]=DT bán hàng, [06]=Giảm trừ DT, [09]=Hàng bán bị trả lại,
-      [10]=DT HĐTC, [11]=Lãi tiền gửi, [13]=Giá vốn, [14]=CP bán hàng, [15]=CP QLDN,
-      [16]=CP tài chính, [17]=CP lãi vay, [18]=LN thuần HĐKD, [19]=Thu nhập khác, [20]=Chi phí khác.
-    - TT156/2013 (<=2020): [01]=DT bán hàng, [03]=Giảm trừ DT, [06]=Hàng bán bị trả lại,
+    - TT156/2013 (<=2020, nhận diện duy nhất bằng sự có mặt của '[01]'):
+      [01]=DT bán hàng, [03]=Giảm trừ DT, [06]=Hàng bán bị trả lại,
       [08]=DT HĐTC, [10]=Giá vốn, [11]=CP bán hàng, [12]=CP QLDN,
       [13]=CP tài chính, [14]=CP lãi vay, [15]=LN thuần HĐKD, [16]=Thu nhập khác, [17]=Chi phí khác.
-    - Fallback mã BCTC KQKD chuẩn (01, 02, 10, 11, 21, 22, 23, 25, 26, 30, 31, 32) nếu sheet dùng mã trần.
+      (LƯU Ý QUAN TRỌNG: Trong TT156 cũng có '[04]'=Chiết khấu TM và '[18]'=LN khác, nên PHẢI kiểm tra '[01]' trước!)
+    - TT80/2021 (>=2021, không có '[01]', bắt đầu từ '[04]' đến '[22]'):
+      [04]=DT bán hàng, [06]=Giảm trừ DT, [09]=Hàng bán bị trả lại,
+      [10]=DT HĐTC, [11]=Lãi tiền gửi, [13]=Giá vốn, [14]=CP bán hàng, [15]=CP QLDN,
+      [16]=CP tài chính, [17]=CP lãi vay, [18]=LN thuần HĐKD, [19]=Thu nhập khác, [20]=Chi phí khác.
+    - Dự phòng tự động sang Báo cáo KQHĐKD của BCTC ('PL_PL_KQHDSXKD', mã 01..32) nếu năm đó thiếu 03/TNDN
+      hoặc phụ lục 03-1A/TNDN trên BCHDKD để trống (=0) trong khi BCTC có số liệu.
     """
-    if not kq_sheet or yr not in kq_coords:
-        return 0
-    col_l, cmap = kq_coords[yr]
-    is_tt80 = ("[04]" in cmap and "[18]" in cmap) or ("[13]" in cmap and "[17]" in cmap and "[22]" in cmap)
-    is_tt156 = ("[01]" in cmap and "[15]" in cmap and "[19]" in cmap)
-
     tt80_map = {
         "dt_ban_hang": ("[04]",),
         "giam_tru_dt": ("[06]",),
@@ -434,16 +475,41 @@ def _kq_cell_ref(
         "chi_phi_khac": ("32",),
     }
 
-    if is_tt80:
-        cand_codes = tt80_map.get(logical_field, ())
-    elif is_tt156:
-        cand_codes = tt156_map.get(logical_field, ())
-    else:
-        cand_codes = bctc_fallback.get(logical_field, ())
+    bchdkd_formula: Optional[str] = None
+    bchdkd_val: float = 0.0
+    if kq_sheet and yr in kq_coords:
+        col_l, cmap = kq_coords[yr]
+        # PHẢI kiểm tra "[01]" TRƯỚC TIÊN để phân biệt tuyệt đối TT156 với TT80!
+        is_tt156 = "[01]" in cmap
+        is_tt80 = (not is_tt156) and ("[04]" in cmap)
 
-    for cd in cand_codes:
-        if cd in cmap:
-            return f"='{kq_sheet}'!{col_l}{cmap[cd]}"
+        if is_tt156:
+            cand_codes = tt156_map.get(logical_field, ())
+        elif is_tt80:
+            cand_codes = tt80_map.get(logical_field, ())
+        else:
+            cand_codes = bctc_fallback.get(logical_field, ())
+
+        for cd in cand_codes:
+            if cd in cmap:
+                r_idx = cmap[cd]
+                bchdkd_formula = f"='{kq_sheet}'!{col_l}{r_idx}"
+                if wb is not None and kq_sheet in wb.sheetnames:
+                    bchdkd_val = _to_float(wb[kq_sheet].cell(r_idx, openpyxl.utils.column_index_from_string(col_l)).value)
+                break
+
+    # Nếu BCHDKD không có năm này HOẶC ô BCHDKD = 0 (DN không đính kèm 03-1A) mà PL_KQHDSXKD của BCTC có số khác 0 -> lấy từ BCTC
+    if bctc_kq_sheet and bctc_kq_coords and yr in bctc_kq_coords:
+        ymap = bctc_kq_coords[yr]
+        for b_cd in bctc_fallback.get(logical_field, ()):
+            if b_cd in ymap:
+                cell_ref, b_val = ymap[b_cd]
+                if bchdkd_formula is None or (abs(bchdkd_val) < 1e-6 and abs(b_val) > 1e-6):
+                    return f"='{bctc_kq_sheet}'!{cell_ref}"
+                break
+
+    if bchdkd_formula is not None:
+        return bchdkd_formula
     return 0
 
 
@@ -458,7 +524,8 @@ def write_sheet_phan_tich_rui_ro(
     """
     kq_sheet, kq_coords = _scan_bchdkd_coords(wb)
     bctc_sheet, bctc_coords = _scan_bctc_coords(wb)
-    years = sorted(set(kq_coords.keys()) | set(bctc_coords.keys()))
+    bctc_kq_sheet, bctc_kq_coords = _scan_bctc_kqkd_coords(wb)
+    years = sorted(set(kq_coords.keys()) | set(bctc_coords.keys()) | set(bctc_kq_coords.keys()))
     if not years:
         return None
 
@@ -525,14 +592,14 @@ def write_sheet_phan_tich_rui_ro(
         r = r_start + idx - 1
         ws.cell(r, 1, idx).alignment = al_c
         ws.cell(r, 2, yr).alignment = al_c
-        ws.cell(r, 3, _kq_cell_ref(kq_sheet, kq_coords, yr, "dt_ban_hang"))
-        ws.cell(r, 4, _kq_cell_ref(kq_sheet, kq_coords, yr, "giam_tru_dt"))
+        ws.cell(r, 3, _kq_cell_ref(kq_sheet, kq_coords, yr, "dt_ban_hang", wb, bctc_kq_sheet, bctc_kq_coords))
+        ws.cell(r, 4, _kq_cell_ref(kq_sheet, kq_coords, yr, "giam_tru_dt", wb, bctc_kq_sheet, bctc_kq_coords))
         ws.cell(r, 5, f"=C{r}-D{r}")
-        ws.cell(r, 6, _kq_cell_ref(kq_sheet, kq_coords, yr, "gia_von"))
-        ws.cell(r, 7, _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_tai_chinh"))
-        ws.cell(r, 8, _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_lai_vay"))
-        ws.cell(r, 9, _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_ban_hang"))
-        ws.cell(r, 10, _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_qldn"))
+        ws.cell(r, 6, _kq_cell_ref(kq_sheet, kq_coords, yr, "gia_von", wb, bctc_kq_sheet, bctc_kq_coords))
+        ws.cell(r, 7, _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_tai_chinh", wb, bctc_kq_sheet, bctc_kq_coords))
+        ws.cell(r, 8, _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_lai_vay", wb, bctc_kq_sheet, bctc_kq_coords))
+        ws.cell(r, 9, _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_ban_hang", wb, bctc_kq_sheet, bctc_kq_coords))
+        ws.cell(r, 10, _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_qldn", wb, bctc_kq_sheet, bctc_kq_coords))
         ws.cell(r, 11, f"=IF(E{r}>0,F{r}/E{r},0)")
         ws.cell(r, 12, f"=IF(E{r}>0,I{r}/E{r},0)")
         ws.cell(r, 13, f"=IF(E{r}>0,J{r}/E{r},0)")
@@ -624,8 +691,8 @@ def write_sheet_phan_tich_rui_ro(
         ws.cell(r, 4, _bctc_ref(yr, "140", ("141",)))
         ws.cell(r, 5, _bctc_ref(yr, "311"))
         ws.cell(r, 6, _bctc_loan_ref(yr))
-        ws.cell(r, 7, _kq_cell_ref(kq_sheet, kq_coords, yr, "thu_nhap_khac"))
-        ws.cell(r, 8, _kq_cell_ref(kq_sheet, kq_coords, yr, "chi_phi_khac"))
+        ws.cell(r, 7, _kq_cell_ref(kq_sheet, kq_coords, yr, "thu_nhap_khac", wb, bctc_kq_sheet, bctc_kq_coords))
+        ws.cell(r, 8, _kq_cell_ref(kq_sheet, kq_coords, yr, "chi_phi_khac", wb, bctc_kq_sheet, bctc_kq_coords))
         ws.cell(r, 9, _bctc_ref(yr, "314", ("315",)))
         ws.cell(r, 10, f"='{yr}'!C84+'{yr}'!C86+'{yr}'!C88" if str(yr) in wb.sheetnames else 0)
         ws.cell(r, 11, _bctc_ref(yr, "411"))
@@ -666,7 +733,8 @@ def write_sheet_gdlk_30ebitda(
     """
     kq_sheet, kq_coords = _scan_bchdkd_coords(wb)
     bctc_sheet, bctc_coords = _scan_bctc_coords(wb)
-    years = sorted(set(kq_coords.keys()) | set(bctc_coords.keys()))
+    bctc_kq_sheet, bctc_kq_coords = _scan_bctc_kqkd_coords(wb)
+    years = sorted(set(kq_coords.keys()) | set(bctc_coords.keys()) | set(bctc_kq_coords.keys()))
     if not years:
         return None
 
@@ -871,11 +939,11 @@ def write_sheet_gdlk_30ebitda(
             prev_col_l = get_column_letter(col_i - 1) if idx > 0 else None
             cmt_txt = None
             if rr == r_ln:
-                val = _kq_cell_ref(kq_sheet, kq_coords, yr, "ln_thuan")
+                val = _kq_cell_ref(kq_sheet, kq_coords, yr, "ln_thuan", wb, bctc_kq_sheet, bctc_kq_coords)
             elif rr == r_lv:
-                val = _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_lai_vay")
+                val = _kq_cell_ref(kq_sheet, kq_coords, yr, "cp_lai_vay", wb, bctc_kq_sheet, bctc_kq_coords)
             elif rr == r_ltg:
-                val = _kq_cell_ref(kq_sheet, kq_coords, yr, "lai_tien_gui")
+                val = _kq_cell_ref(kq_sheet, kq_coords, yr, "lai_tien_gui", wb, bctc_kq_sheet, bctc_kq_coords)
                 cmt_txt = (
                     "Với TT80 (>=2021): tự động lấy mã [11] Doanh thu từ lãi tiền gửi trên BCHDKD. "
                     "Với TT156 (<=2020): tạm lấy mã [08] Doanh thu HĐTC -> vui lòng rà lại Thuyết minh BCTC/TK 515."

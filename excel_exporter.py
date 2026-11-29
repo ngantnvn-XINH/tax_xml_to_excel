@@ -3705,6 +3705,13 @@ def _populate_workbook_sheets(
             from report_builder import add_audit_report_sheet
             add_audit_report_sheet(wb)
 
+    other_items = [d for d in valid_decls if d.tax_type == "Khác"]
+    if other_items:
+        write_other_declarations_sheet(wb, other_items, existing_sheets, sheet_name="To_Khai_Khac")
+
+    if include_appendices and valid_decls:
+        write_appendix_sheets(wb, valid_decls, existing_sheets)
+
     if gtgt_items or tndn_items or bctc_items:
         from audit_analytics import write_audit_analytics_sheets
         write_audit_analytics_sheets(
@@ -3713,13 +3720,6 @@ def _populate_workbook_sheets(
             bctc_decls=bctc_items,
             selected_sheets=selected_sheets,
         )
-
-    other_items = [d for d in valid_decls if d.tax_type == "Khác"]
-    if other_items:
-        write_other_declarations_sheet(wb, other_items, existing_sheets, sheet_name="To_Khai_Khac")
-
-    if include_appendices and valid_decls:
-        write_appendix_sheets(wb, valid_decls, existing_sheets)
 
     # Đảm bảo workbook luôn có ít nhất 1 sheet hợp lệ để openpyxl lưu thành công
     if not wb.sheetnames:
