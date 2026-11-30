@@ -24,12 +24,26 @@ from tax_parser import TaxDeclaration, parse_tax_xml
 APP_VERSION = "v1.6"
 
 
+def _fit_window_to_screen(root: tk.Tk, pref_w: int = 1080, pref_h: int = 690) -> None:
+    """Co giãn cửa sổ vừa vặn màn hình thực tế (tính cả Windows Scale 125%–150% & Taskbar) và căn giữa."""
+    root.update_idletasks()
+    sw = max(800, root.winfo_screenwidth())
+    sh = max(600, root.winfo_screenheight())
+    avail_w = max(760, sw - 40)
+    avail_h = max(500, sh - 84)
+    w = min(pref_w, int(sw * 0.88), avail_w)
+    h = min(pref_h, int(sh * 0.83), avail_h)
+    x = max(0, (sw - w) // 2)
+    y = max(0, (sh - h - 40) // 2)
+    root.geometry(f"{w}x{h}+{x}+{y}")
+    root.minsize(min(820, avail_w), min(480, avail_h))
+
+
 class TaxXmlToExcelApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(f"Chuyển đổi Tờ khai Thuế XML & Đối chiếu QHNS (GTGT, TNCN, TNDN, BCTC, NTNN, TQ) - {APP_VERSION}")
-        self.root.geometry("1180x820")
-        self.root.minsize(1020, 680)
+        _fit_window_to_screen(self.root, pref_w=1080, pref_h=690)
 
         self.declarations: List[TaxDeclaration] = []
         self.file_paths_set: set[str] = set()
@@ -48,9 +62,9 @@ class TaxXmlToExcelApp:
         style.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"))
 
     def _build_ui(self) -> None:
-        # Thanh tiêu đề
-        top_frame = ttk.Frame(self.root, padding=(12, 10, 12, 6))
-        top_frame.pack(fill=tk.X)
+        # Thanh tiêu đề (ghim trên cùng)
+        top_frame = ttk.Frame(self.root, padding=(10, 6, 10, 4))
+        top_frame.pack(side=tk.TOP, fill=tk.X)
 
         ttk.Label(
             top_frame,
@@ -58,9 +72,68 @@ class TaxXmlToExcelApp:
             style="Header.TLabel",
         ).pack(side=tk.LEFT)
 
+        # Thanh đáy: tiến trình & nút Xuất Excel (ghim cố định dưới đáy để không bao giờ bị che khuất!)
+        bottom_frame = ttk.Frame(self.root, padding=(10, 6, 10, 8))
+        bottom_frame.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.progress = ttk.Progressbar(bottom_frame, mode="determinate")
+        self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
+
+        self.lbl_status = ttk.Label(bottom_frame, text="Sẵn sàng", width=24)
+        self.lbl_status.pack(side=tk.LEFT, padx=(0, 8))
+
+        self.btn_export = ttk.Button(
+            bottom_frame,
+            text="XUẤT FILE TỔNG HỢP",
+            style="Primary.TButton",
+            command=self.export_excel,
+            width=19,
+        )
+        self.btn_export.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self.btn_qhns = ttk.Button(
+            bottom_frame,
+            text="LÊN QHNS TỪ EXCEL + TQ",
+            command=self.run_qhns_standalone,
+            width=22,
+        )
+        self.btn_qhns.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self.btn_export_tncn = ttk.Button(
+            bottom_frame,
+            text="XUẤT TNCN RIÊNG THEO NĂM",
+            command=self.export_tncn_separate,
+            width=24,
+        )
+        self.btn_export_tncn.pack(side=tk.RIGHT)
+
+        # Vùng thân cuộn dọc mượt mà (hỗ trợ con lăn chuột)
+        scroll_wrap = ttk.Frame(self.root)
+        scroll_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+
+        self._canvas = tk.Canvas(scroll_wrap, highlightthickness=0, borderwidth=0)
+        v_scroll = ttk.Scrollbar(scroll_wrap, orient=tk.VERTICAL, command=self._canvas.yview)
+        self._canvas.configure(yscrollcommand=v_scroll.set)
+        v_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self._canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        body = ttk.Frame(self._canvas)
+        body_win = self._canvas.create_window((0, 0), window=body, anchor="nw")
+
+        body.bind("<Configure>", lambda _e: self._canvas.configure(scrollregion=self._canvas.bbox("all")))
+        self._canvas.bind("<Configure>", lambda e: self._canvas.itemconfigure(body_win, width=e.width))
+
+        def _on_mousewheel(event: tk.Event) -> None:  # type: ignore[type-arg]
+            w_cls = event.widget.winfo_class() if event.widget else ""
+            if w_cls in ("Treeview", "Listbox", "Text"):
+                return
+            self._canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        self.root.bind_all("<MouseWheel>", _on_mousewheel)
+
         # Khung nút chọn file / thư mục
-        btn_frame = ttk.LabelFrame(self.root, text="1. Chọn dữ liệu đầu vào (File XML HTKK / eTax)", padding=10)
-        btn_frame.pack(fill=tk.X, padx=12, pady=4)
+        btn_frame = ttk.LabelFrame(body, text="1. Chọn dữ liệu đầu vào (File XML HTKK / eTax)", padding=(8, 5))
+        btn_frame.pack(fill=tk.X, padx=10, pady=3)
 
         ttk.Button(btn_frame, text="Chọn nhiều file XML...", command=self.add_files).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(btn_frame, text="Chọn thư mục (quét cả thư mục con)...", command=self.add_folder).pack(
@@ -74,11 +147,11 @@ class TaxXmlToExcelApp:
 
         # Khung chọn riêng Tờ khai Thuế Nhà Thầu XML (MST nộp thay riêng biệt)
         ntnn_xml_frame = ttk.LabelFrame(
-            self.root,
+            body,
             text="1b. Tờ khai Thuế Nhà Thầu XML (Chọn riêng - MST nộp thay riêng: tự động lên So Thue NTNN TH / Cuoi & link sang từng năm)",
-            padding=(10, 6),
+            padding=(8, 5),
         )
-        ntnn_xml_frame.pack(fill=tk.X, padx=12, pady=4)
+        ntnn_xml_frame.pack(fill=tk.X, padx=10, pady=3)
 
         ttk.Button(ntnn_xml_frame, text="Chọn nhiều file XML Nhà thầu...", command=self.add_ntnn_files).pack(
             side=tk.LEFT, padx=(0, 8)
@@ -92,11 +165,11 @@ class TaxXmlToExcelApp:
 
         # Khung chọn Sổ Tổng Quan (TQ) tùy chọn để đối chiếu & lên tự động biểu QHNS
         tq_frame = ttk.LabelFrame(
-            self.root,
+            body,
             text="1c. Sổ Tổng Quan Công ty (TQ - Tùy chọn: chỉ cần chọn 1c nếu đơn vị không có Nhà thầu)",
-            padding=(10, 6),
+            padding=(8, 5),
         )
-        tq_frame.pack(fill=tk.X, padx=12, pady=4)
+        tq_frame.pack(fill=tk.X, padx=10, pady=3)
 
         self.var_tq_path = tk.StringVar(value="")
         ttk.Label(tq_frame, text="File Sổ Tổng Quan (TQ):").pack(side=tk.LEFT, padx=(0, 6))
@@ -107,11 +180,11 @@ class TaxXmlToExcelApp:
 
         # Khung chọn Sổ Tổng Quan Thuế Nhà Thầu (TQ_NTNN) tùy chọn để đối chiếu & lên tự động mục Thuế nhà thầu trên QHNS
         ntnn_frame = ttk.LabelFrame(
-            self.root,
+            body,
             text="1d. Sổ Tổng Quan Thuế Nhà Thầu (TQ_NTNN - Tùy chọn: KHÔNG bắt buộc, chỉ chọn khi đơn vị có Thuế nhà thầu)",
-            padding=(10, 6),
+            padding=(8, 5),
         )
-        ntnn_frame.pack(fill=tk.X, padx=12, pady=4)
+        ntnn_frame.pack(fill=tk.X, padx=10, pady=3)
 
         self.var_tq_ntnn_path = tk.StringVar(value="")
         ttk.Label(ntnn_frame, text="File Sổ TQ Nhà thầu (TQ_NTNN):").pack(side=tk.LEFT, padx=(0, 6))
@@ -121,11 +194,11 @@ class TaxXmlToExcelApp:
         ttk.Button(ntnn_frame, text="Bỏ chọn", command=self.clear_tq_ntnn_file).pack(side=tk.LEFT)
 
         # Khung bộ lọc & tùy chọn
-        opt_frame = ttk.LabelFrame(self.root, text="2. Tùy chọn lọc & xuất Excel", padding=10)
-        opt_frame.pack(fill=tk.X, padx=12, pady=4)
+        opt_frame = ttk.LabelFrame(body, text="2. Tùy chọn lọc & xuất Excel", padding=(8, 5))
+        opt_frame.pack(fill=tk.X, padx=10, pady=3)
 
         row_opt1 = ttk.Frame(opt_frame)
-        row_opt1.pack(fill=tk.X, pady=(0, 6))
+        row_opt1.pack(fill=tk.X, pady=(0, 4))
 
         ttk.Label(row_opt1, text="Loại tờ khai:").pack(side=tk.LEFT, padx=(0, 6))
         self.var_gtgt = tk.BooleanVar(value=True)
@@ -151,10 +224,12 @@ class TaxXmlToExcelApp:
             side=tk.LEFT, padx=4
         )
         ttk.Checkbutton(row_opt1, text="Khác (LPMB...)", variable=self.var_other, command=self.refresh_table).pack(
-            side=tk.LEFT, padx=(4, 14)
+            side=tk.LEFT, padx=(4, 10)
         )
 
-        ttk.Separator(row_opt1, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10)
+        # Tách hàng tùy chọn xuất riêng để cửa sổ không bị bè ngang quá màn hình laptop
+        row_opt1b = ttk.Frame(opt_frame)
+        row_opt1b.pack(fill=tk.X, pady=(0, 4))
 
         self.var_appendix = tk.BooleanVar(value=True)
         self.var_split = tk.BooleanVar(value=False)
@@ -162,25 +237,25 @@ class TaxXmlToExcelApp:
         self.var_split_year = tk.BooleanVar(value=False)
         self.var_open_after = tk.BooleanVar(value=True)
 
-        ttk.Checkbutton(row_opt1, text="Xuất kèm phụ lục", variable=self.var_appendix).pack(
-            side=tk.LEFT, padx=4
+        ttk.Checkbutton(row_opt1b, text="Xuất kèm phụ lục", variable=self.var_appendix).pack(
+            side=tk.LEFT, padx=(0, 8)
         )
         ttk.Checkbutton(
-            row_opt1,
+            row_opt1b,
             text="Xuất thêm file QHNS riêng từng sắc thuế (đối chiếu theo kỳ)",
             variable=self.var_split_qhns,
         ).pack(side=tk.LEFT, padx=4)
         ttk.Checkbutton(
-            row_opt1,
+            row_opt1b,
             text="Mỗi năm ra 1 file riêng",
             variable=self.var_split_year,
         ).pack(side=tk.LEFT, padx=4)
-        ttk.Checkbutton(row_opt1, text="Mở file sau khi xuất", variable=self.var_open_after).pack(
+        ttk.Checkbutton(row_opt1b, text="Mở file sau khi xuất", variable=self.var_open_after).pack(
             side=tk.LEFT, padx=4
         )
 
         row_opt2 = ttk.Frame(opt_frame)
-        row_opt2.pack(fill=tk.X, pady=(0, 6))
+        row_opt2.pack(fill=tk.X, pady=(0, 4))
 
         ttk.Label(row_opt2, text="Bố cục bảng:").pack(side=tk.LEFT, padx=(0, 6))
         self.var_layout = tk.StringVar(value="vertical")
@@ -220,35 +295,33 @@ class TaxXmlToExcelApp:
         self.ent_year_to = ttk.Entry(row_opt3, textvariable=self.var_year_to, width=7, state=tk.DISABLED)
         self.ent_year_to.pack(side=tk.LEFT, padx=(0, 10))
 
-        ttk.Label(row_opt3, text="(VD: 2020 - 2025)", font=("Segoe UI", 8, "italic"), foreground="#555555").pack(side=tk.LEFT)
+        ttk.Separator(row_opt3, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
 
-        ttk.Separator(row_opt3, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10)
-
-        ttk.Label(row_opt3, text="Ngày tính chậm nộp (dd/mm/yyyy):").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(row_opt3, text="Ngày tính chậm nộp:").pack(side=tk.LEFT, padx=(0, 4))
         self.var_cutoff_date = tk.StringVar(value=datetime.date.today().strftime("%d/%m/%Y"))
-        self.ent_cutoff_date = ttk.Entry(row_opt3, textvariable=self.var_cutoff_date, width=12)
+        self.ent_cutoff_date = ttk.Entry(row_opt3, textvariable=self.var_cutoff_date, width=11)
         self.ent_cutoff_date.pack(side=tk.LEFT, padx=(0, 6))
 
-        ttk.Separator(row_opt3, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=10)
+        ttk.Separator(row_opt3, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
 
-        ttk.Label(row_opt3, text="Mã CQT quản lý (QHNS):").pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Label(row_opt3, text="Mã CQT (QHNS):").pack(side=tk.LEFT, padx=(0, 4))
         self.var_target_cqt = tk.StringVar(value="7901")
-        self.ent_target_cqt = ttk.Entry(row_opt3, textvariable=self.var_target_cqt, width=8)
+        self.ent_target_cqt = ttk.Entry(row_opt3, textvariable=self.var_target_cqt, width=7)
         self.ent_target_cqt.pack(side=tk.LEFT, padx=(0, 4))
         ttk.Label(
             row_opt3,
-            text="(VD: 7901; để trống = lấy tất cả CQT)",
+            text="(trống = tất cả CQT)",
             font=("Segoe UI", 8, "italic"),
             foreground="#555555",
         ).pack(side=tk.LEFT)
 
-        # Khung 2b: Tích chọn các sheet bổ trợ / đối chiếu / báo cáo muốn xuất (tờ khai gốc & biểu từng năm luôn xuất mặc định)
+        # Khung 2b: Tích chọn các sheet bổ trợ / đối chiếu / báo cáo muốn xuất
         sheet_frame = ttk.LabelFrame(
-            self.root,
+            body,
             text="2b. Tích chọn các sheet tùy chọn xuất ra Excel (Tờ khai gốc & Biểu các năm luôn xuất mặc định)",
-            padding=(10, 6),
+            padding=(8, 5),
         )
-        sheet_frame.pack(fill=tk.X, padx=12, pady=4)
+        sheet_frame.pack(fill=tk.X, padx=10, pady=3)
 
         self.sheet_vars: Dict[str, tk.BooleanVar] = {
             "tong_hop": tk.BooleanVar(value=True),
@@ -273,10 +346,10 @@ class TaxXmlToExcelApp:
             ("cham_nop", "Tinh_TienChamNop"),
             ("bao_cao", "BaoCao_BienBan"),
         ):
-            ttk.Checkbutton(row_sh1, text=lbl, variable=self.sheet_vars[key]).pack(side=tk.LEFT, padx=(0, 12))
+            ttk.Checkbutton(row_sh1, text=lbl, variable=self.sheet_vars[key]).pack(side=tk.LEFT, padx=(0, 10))
 
-        ttk.Button(row_sh1, text="Chọn tất cả", width=12, command=self._select_all_sheets).pack(side=tk.RIGHT, padx=(4, 0))
-        ttk.Button(row_sh1, text="Chỉ mẫu gốc", width=12, command=self._select_core_sheets).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(row_sh1, text="Chọn tất cả", width=11, command=self._select_all_sheets).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(row_sh1, text="Chỉ mẫu gốc", width=11, command=self._select_core_sheets).pack(side=tk.RIGHT, padx=(4, 0))
 
         row_sh2 = ttk.Frame(sheet_frame)
         row_sh2.pack(fill=tk.X)
@@ -288,26 +361,26 @@ class TaxXmlToExcelApp:
             ("doi_chieu_qhns", "DoiChieu_QHNS"),
             ("tq_raw", "Sổ gốc TQ / TQ_NTNN"),
         ):
-            ttk.Checkbutton(row_sh2, text=lbl, variable=self.sheet_vars[key]).pack(side=tk.LEFT, padx=(0, 10))
+            ttk.Checkbutton(row_sh2, text=lbl, variable=self.sheet_vars[key]).pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Button(row_sh2, text="Bỏ chọn hết", width=12, command=self._clear_all_sheets).pack(side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(row_sh2, text="Bỏ chọn hết", width=11, command=self._clear_all_sheets).pack(side=tk.RIGHT, padx=(4, 0))
 
         # Bảng xem trước dữ liệu
-        table_frame = ttk.Frame(self.root, padding=(12, 4, 12, 4))
+        table_frame = ttk.Frame(body, padding=(10, 3, 10, 6))
         table_frame.pack(fill=tk.BOTH, expand=True)
 
         columns = ("file_name", "tax_type", "ma_tkhai", "mst", "ten_nnt", "ky_kkhai", "ngay_lap", "status")
-        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="extended")
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="extended", height=6)
 
         headers: Dict[str, tuple[str, int, str]] = {
-            "file_name": ("Tên file XML", 190, "w"),
-            "tax_type": ("Nhóm thuế", 80, "center"),
-            "ma_tkhai": ("Mã tờ khai", 100, "center"),
-            "mst": ("MST", 110, "center"),
-            "ten_nnt": ("Tên người nộp thuế", 220, "w"),
-            "ky_kkhai": ("Kỳ kê khai", 90, "center"),
-            "ngay_lap": ("Ngày lập", 90, "center"),
-            "status": ("Trạng thái", 130, "w"),
+            "file_name": ("Tên file XML", 180, "w"),
+            "tax_type": ("Nhóm thuế", 75, "center"),
+            "ma_tkhai": ("Mã tờ khai", 90, "center"),
+            "mst": ("MST", 105, "center"),
+            "ten_nnt": ("Tên người nộp thuế", 200, "w"),
+            "ky_kkhai": ("Kỳ kê khai", 85, "center"),
+            "ngay_lap": ("Ngày lập", 85, "center"),
+            "status": ("Trạng thái", 120, "w"),
         }
         for col, (text, width, anchor) in headers.items():
             self.tree.heading(col, text=text)
@@ -322,41 +395,6 @@ class TaxXmlToExcelApp:
         hsb.grid(row=1, column=0, sticky="ew")
         table_frame.rowconfigure(0, weight=1)
         table_frame.columnconfigure(0, weight=1)
-
-        # Thanh đáy: tiến trình & nút Xuất Excel
-        bottom_frame = ttk.Frame(self.root, padding=(12, 8, 12, 12))
-        bottom_frame.pack(fill=tk.X)
-
-        self.progress = ttk.Progressbar(bottom_frame, mode="determinate")
-        self.progress.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 12))
-
-        self.lbl_status = ttk.Label(bottom_frame, text="Sẵn sàng", width=28)
-        self.lbl_status.pack(side=tk.LEFT, padx=(0, 12))
-
-        self.btn_export = ttk.Button(
-            bottom_frame,
-            text="XUẤT FILE TỔNG HỢP",
-            style="Primary.TButton",
-            command=self.export_excel,
-            width=20,
-        )
-        self.btn_export.pack(side=tk.RIGHT, padx=(8, 0))
-
-        self.btn_qhns = ttk.Button(
-            bottom_frame,
-            text="LÊN QHNS TỪ EXCEL + TQ",
-            command=self.run_qhns_standalone,
-            width=24,
-        )
-        self.btn_qhns.pack(side=tk.RIGHT, padx=(8, 0))
-
-        self.btn_export_tncn = ttk.Button(
-            bottom_frame,
-            text="XUẤT TNCN RIÊNG THEO NĂM",
-            command=self.export_tncn_separate,
-            width=26,
-        )
-        self.btn_export_tncn.pack(side=tk.RIGHT)
 
     def select_tq_file(self) -> None:
         path = filedialog.askopenfilename(
