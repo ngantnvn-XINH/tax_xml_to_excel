@@ -2543,6 +2543,89 @@ class TestTaxXmlToExcel(unittest.TestCase):
             self.assertEqual(ws_c.cell(2, 17).value, 5_263_158)
             self.assertEqual(ws_c.cell(2, 18).value, 10_526_316)
 
+    def test_v20_ntnn_03_tt80_ma840_verbatim_and_totals(self) -> None:
+        """
+        Khóa cứng Mẫu 03/NTNN theo Thông tư 80/2021 (maTKhai=840, HTKK 5.x):
+        - Có ct1a, ct1b, ct2, ct3(nil), ct4=Số HĐ, ct5=Ngày HĐ, ct6=Số tiền TT, ct7=Ngày TT,
+          <ThueTNDN> ct8=DT tính thuế, ct9=Tỷ lệ TNDN, ct10=Miễn giảm, ct11=Thuế TNDN phải nộp
+          và <tongct6>, <tongct8>, <tongct10>, <tongct11>.
+        """
+        from excel_exporter import export_to_excel
+        from tax_parser import parse_tax_xml
+
+        xml_840 = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu xmlns="http://kekhaithue.gdt.gov.vn/TKhaiThue" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue>
+        <maTKhai>840</maTKhai>
+        <tenTKhai>Tờ khai thuế nhà thầu nước ngoài - MẪU SỐ 03/NTNN</tenTKhai>
+        <moTaBMau>(Ban hành kèm theo Thông tư số 80/2021/TT-BTC)</moTaBMau>
+        <soLan>0</soLan><ngayLapTKhai>2025-09-04</ngayLapTKhai>
+        <KyKKhaiThue><kieuKy>D</kieuKy><kyKKhai>28/08/2025</kyKKhai>
+          <kyKKhaiTuNgay>28/08/2025</kyKKhaiTuNgay><kyKKhaiDenNgay>28/08/2025</kyKKhaiDenNgay>
+        </KyKKhaiThue>
+      </TKhaiThue>
+      <NNT><mst>0100000099</mst><tenNNT>CTY TEST 840</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh>
+      <BKThueNTNN>
+        <ThueNTNN ID="ID_1">
+          <ct1a>Dịch vụ tư vấn kỹ thuật giả lập</ct1a>
+          <ct1b_ma>01</ct1b_ma>
+          <ct1b>Dịch vụ, cho thuê máy móc thiết bị</ct1b>
+          <ct2/>
+          <ct3 xsi:nil="true"/>
+          <ct4>HD-TEST-840</ct4>
+          <ct5>2025-01-10</ct5>
+          <ct6>200000000</ct6>
+          <ct7>2025-08-28</ct7>
+          <ThueTNDN>
+            <ct8>180000000</ct8>
+            <ct9>5.00</ct9>
+            <ct10>0</ct10>
+            <ct11>9000000</ct11>
+          </ThueTNDN>
+        </ThueNTNN>
+      </BKThueNTNN>
+      <tongct6>200000000</tongct6>
+      <tongct8>180000000</tongct8>
+      <tongct10>0</tongct10>
+      <tongct11>9000000</tongct11>
+    </CTieuTKhaiChinh>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = os.path.join(tmpdir, "03_ntnn_840_2025.xml")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(xml_840)
+            d = parse_tax_xml(p)
+            self.assertEqual(d.tax_type, "NTNN")
+            self.assertEqual(d.indicators["_ntnn_schema"], "M03_TT80")
+            self.assertEqual(round(d.indicators["_ntnn_dt_chua_gtgt"]), 200_000_000)
+            self.assertEqual(round(d.indicators["_ntnn_dt_gtgt"]), 0)
+            self.assertEqual(round(d.indicators["_ntnn_thue_gtgt"]), 0)
+            self.assertEqual(round(d.indicators["_ntnn_dt_tndn"]), 180_000_000)
+            self.assertEqual(round(d.indicators["_ntnn_thue_tndn"]), 9_000_000)
+            self.assertEqual(round(d.indicators["_ntnn_tong_thue"]), 9_000_000)
+
+            out_x = os.path.join(tmpdir, "out_840.xlsx")
+            export_to_excel([d], out_x)
+            wb = openpyxl.load_workbook(out_x, data_only=False)
+            ws_th = wb["So Thue NTNN TH"]
+            self.assertEqual(
+                [ws_th.cell(3, c).value for c in range(9, 20)],
+                ["(1a)", "(1b)", "(2)", "(4)", "(5)", "(6)", "(7)", "(8)", "(9)", "(10)", "(11=8x9-10)"],
+            )
+            self.assertEqual(ws_th.cell(4, 14).value, 200_000_000)
+            self.assertEqual(ws_th.cell(4, 16).value, 180_000_000)
+            self.assertEqual(ws_th.cell(4, 17).value, 5)
+            self.assertEqual(ws_th.cell(4, 19).value, 9_000_000)
+            ws_c = wb["So Thue NTNN Cuoi"]
+            self.assertEqual(ws_c.cell(2, 13).value, 200_000_000)
+            self.assertEqual(ws_c.cell(2, 17).value, 9_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

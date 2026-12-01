@@ -138,7 +138,12 @@ def detect_ntnn_schema(
 
     # 1. Nhận diện chính xác Mẫu 03/NTNN (TUYỆT ĐỐI không gộp nhầm sang 01/NTNN làm TNDN bị nhảy sang cột GTGT!)
     if is_03_meta:
-        if ct4_is_date or ct6_is_date or ma_clean == "846" or any(t in all_tags for t in ("ct1a", "ct_1a", "tong_ct5", "tong_ct10")):
+        if (
+            ct4_is_date
+            or ct6_is_date
+            or ma_clean in ("840", "846")
+            or any(t in all_tags for t in ("ct1a", "ct_1a", "tongct6", "tongct8", "tongct11", "tong_ct5", "tong_ct10"))
+        ):
             return "M03_TT80"
         return "M03_TT156"
     if not has_gtgt_node and not has_ct11_to_14:
@@ -334,21 +339,40 @@ def extract_ntnn_contract_rows_from_xml_root(
             tot = th_t
             row_schema = "M03_TT156"
         elif schema == "M03_TT80":
-            # Chuẩn Mẫu 03/NTNN theo TT80/2021 (chỉ có Thuế TNDN, không có GTGT):
+            # Chuẩn NGUYÊN BẢN 100% Mẫu 03/NTNN theo TT80/2021 (maTKhai=840 HTKK 5.x):
+            # (1a) ct1a=Nội dung công việc, (1b) ct1b=Ngành nghề, (2) ct2=MST, (3) ct3,
+            # (4) ct4=Hợp đồng Số, (5) ct5=Ngày HĐ, (6) ct6=Số tiền thanh toán kỳ này, (7) ct7=Ngày thanh toán,
+            # Thuế TNDN: (8) ct8=DT tính thuế, (9) ct9=Tỷ lệ TNDN, (10) ct10=Miễn giảm, (11=8x9-10) ct11=Thuế TNDN phải nộp
             noi_dung = _pick_str(cmap, ("ct1a", "ct_1a", "ct01a", "ct1", "ct01", "ct_1", "noidungcongviec", "noidung"))
             ten_nganh_nghe = _pick_str(cmap, ("ct1b", "ct_1b", "ct01b", "tennganhnghe"))
             mst_nt = _pick_str(cmap, ("ct2", "ct02", "ct_2", "mstnhathau", "mstntnn"))
-            hop_dong = _pick_str(cmap, ("ct3", "ct03", "ct_3", "sohopdong"))
-            ngay_hd = _pick_str(cmap, ("ct4", "ct04", "ct_4", "ngayhopdong"))
-            dt_chua = _pick_num(cmap, ("ct5", "ct05", "ct_5", "sotienthanhtoankynay"))
-            ngay_tt = _pick_str(cmap, ("ct6", "ct06", "ct_6", "ngaythanhtoan"))
+            is_840_layout = (
+                "ct11" in cmap
+                or "thuetndn.ct8" in cmap
+                or _looks_like_date(_pick_str(cmap, ("ct7",)))
+                or _looks_like_date(_pick_str(cmap, ("ct5",)))
+            )
             dt_g = 0.0
             tl_g = 0.0
             th_g = 0.0
-            dt_t = _pick_num(cmap, ("ct7", "ct07", "ct_7", "dthutinhthuetndn"))
-            tl_t = _pick_num(cmap, ("ct8", "ct08", "ct_8", "tyletndn"))
-            mg_t = _pick_num(cmap, ("ct9", "ct09", "ct_9", "thuemiengiam"))
-            th_t = _pick_num(cmap, ("ct10", "ct_10", "thuetndnpnop"))
+            if is_840_layout:
+                hop_dong = _pick_str(cmap, ("ct4", "ct04", "ct_4", "sohopdong", "ct3", "ct03"))
+                ngay_hd = _pick_str(cmap, ("ct5", "ct05", "ct_5", "ngayhopdong"))
+                dt_chua = _pick_num(cmap, ("ct6", "ct06", "ct_6", "sotienthanhtoankynay"))
+                ngay_tt = _pick_str(cmap, ("ct7", "ct07", "ct_7", "ngaythanhtoan"))
+                dt_t = _pick_num(cmap, ("ct8", "ct08", "ct_8", "thuetndn.ct8", "dthutinhthuetndn"))
+                tl_t = _pick_num(cmap, ("ct9", "ct09", "ct_9", "thuetndn.ct9", "tyletndn"))
+                mg_t = _pick_num(cmap, ("ct10", "ct_10", "thuetndn.ct10", "thuemiengiam"))
+                th_t = _pick_num(cmap, ("ct11", "ct_11", "thuetndn.ct11", "thuetndnpnop"))
+            else:
+                hop_dong = _pick_str(cmap, ("ct3", "ct03", "ct_3", "sohopdong"))
+                ngay_hd = _pick_str(cmap, ("ct4", "ct04", "ct_4", "ngayhopdong"))
+                dt_chua = _pick_num(cmap, ("ct5", "ct05", "ct_5", "sotienthanhtoankynay"))
+                ngay_tt = _pick_str(cmap, ("ct6", "ct06", "ct_6", "ngaythanhtoan"))
+                dt_t = _pick_num(cmap, ("ct7", "ct07", "ct_7", "dthutinhthuetndn"))
+                tl_t = _pick_num(cmap, ("ct8", "ct08", "ct_8", "tyletndn"))
+                mg_t = _pick_num(cmap, ("ct9", "ct09", "ct_9", "thuemiengiam"))
+                th_t = _pick_num(cmap, ("ct10", "ct_10", "thuetndnpnop"))
             tot = th_t
             row_schema = "M03_TT80"
         elif schema == "TCT_NESTED":
@@ -466,12 +490,12 @@ def extract_ntnn_totals_from_xml_root(
         tot_th_t = {"tong_ct9", "tongct9", "tong_ct09", "ct9_tong", "tongthuetndn", "tongthuetndnpnop"}
         tot_all = {"tong_ct9", "tongct9", "tong_ct09", "ct9_tong", "tongthuepnop", "tongthuephainop"}
     elif schema == "M03_TT80":
-        tot_dt_chua = {"tong_ct5", "tongct5", "tong_ct05", "ct5_tong", "tongsotienthanhtoan"}
+        tot_dt_chua = {"tongct6", "tong_ct6", "tong_ct06", "ct6_tong", "tong_ct5", "tongct5", "tong_ct05", "ct5_tong", "tongsotienthanhtoan"}
         tot_dt_g = set()
         tot_th_g = set()
-        tot_dt_t = {"tong_ct7", "tongct7", "tong_ct07", "ct7_tong", "tongdoanhthutndn", "tongdthutinhthuetndn"}
-        tot_th_t = {"tong_ct10", "tongct10", "ct10_tong", "tongthuetndn", "tongthuetndnpnop"}
-        tot_all = {"tong_ct10", "tongct10", "ct10_tong", "tongthuepnop", "tongthuephainop"}
+        tot_dt_t = {"tongct8", "tong_ct8", "tong_ct08", "ct8_tong", "tong_ct7", "tongct7", "tong_ct07", "ct7_tong", "tongdoanhthutndn", "tongdthutinhthuetndn"}
+        tot_th_t = {"tongct11", "tong_ct11", "ct11_tong", "tong_ct10", "tongct10", "ct10_tong", "tongthuetndn", "tongthuetndnpnop"}
+        tot_all = {"tongct11", "tong_ct11", "ct11_tong", "tong_ct10", "tongct10", "ct10_tong", "tongthuepnop", "tongthuephainop"}
     elif schema == "TCT_NESTED":
         tot_dt_chua = {"tong_ct4", "tong_ct04", "ct4_tong", "tongdoanhthuchuagomgtgt"}
         tot_dt_g = {"tong_ct6", "tong_ct06", "ct6_tong", "tongdoanhthugtgt", "tongdthutinhthuegtgt"}
@@ -1034,35 +1058,35 @@ def _write_ntnn_03_verbatim_sheet(
         center_cols = (1, 4, 5, 6, 8, 13)
         tot_tax_col = 17
     else:
-        # Mẫu 03/NTNN theo TT80/2021 (tách Hợp đồng Số (3) & Ngày (4) -> (1)..(10=7x8-9))
-        for ci, txt in ((9, "Nội dung công việc"), (10, "Mã số thuế")):
+        # Mẫu 03/NTNN theo TT80/2021 (maTKhai=840): (1a), (1b), (2), (4), (5), (6), (7), Thuế TNDN: (8), (9), (10), (11=8x9-10)
+        for ci, txt in ((9, "Nội dung công việc"), (10, "Tên ngành nghề"), (11, "Mã số thuế")):
             ws.cell(1, ci, txt)
             ws.merge_cells(start_row=1, start_column=ci, end_row=2, end_column=ci)
-        ws.cell(1, 11, "Hợp đồng")
-        ws.merge_cells(start_row=1, start_column=11, end_row=1, end_column=12)
-        ws.cell(2, 11, "Số")
-        ws.cell(2, 12, "Ngày/tháng/năm")
-        for ci, txt in ((13, "Số tiền thanh toán kỳ này"), (14, "Ngày thanh toán")):
+        ws.cell(1, 12, "Hợp đồng")
+        ws.merge_cells(start_row=1, start_column=12, end_row=1, end_column=13)
+        ws.cell(2, 12, "Số")
+        ws.cell(2, 13, "Ngày/tháng/năm")
+        for ci, txt in ((14, "Số tiền thanh toán kỳ này"), (15, "Ngày thanh toán")):
             ws.cell(1, ci, txt)
             ws.merge_cells(start_row=1, start_column=ci, end_row=2, end_column=ci)
-        ws.cell(1, 15, "Thuế TNDN")
-        ws.merge_cells(start_row=1, start_column=15, end_row=1, end_column=18)
-        ws.cell(2, 15, "Doanh thu tính thuế")
-        ws.cell(2, 16, "Tỷ lệ thuế TNDN")
-        ws.cell(2, 17, "Số thuế được miễn giảm theo Hiệp định")
-        ws.cell(2, 18, "Thuế TNDN phải nộp")
-        codes = ["(1)", "(2)", "(3)", "(4)", "(5)", "(6)", "(7)", "(8)", "(9)", "(10=7x8-9)"]
+        ws.cell(1, 16, "Thuế TNDN")
+        ws.merge_cells(start_row=1, start_column=16, end_row=1, end_column=19)
+        ws.cell(2, 16, "Doanh thu tính thuế")
+        ws.cell(2, 17, "Tỷ lệ thuế TNDN")
+        ws.cell(2, 18, "Số thuế được miễn giảm theo Hiệp định")
+        ws.cell(2, 19, "Thuế TNDN phải nộp")
+        codes = ["(1a)", "(1b)", "(2)", "(4)", "(5)", "(6)", "(7)", "(8)", "(9)", "(10)", "(11=8x9-10)"]
         for offset, code_txt in enumerate(codes):
             ws.cell(3, 9 + offset, code_txt)
-        status_col = 19
+        status_col = 20
         ws.cell(1, status_col, "Trạng thái / Báo trùng")
         ws.merge_cells(start_row=1, start_column=status_col, end_row=3, end_column=status_col)
-        widths = [6, 26, 14, 12, 11, 7, 12, 10, 34, 15, 18, 14, 20, 14, 20, 13, 20, 20, 36]
-        sum_cols = (13, 15, 17, 18)
-        rate_cols = (16,)
-        text_id_cols = (3, 10, 11)
-        center_cols = (1, 4, 5, 6, 8, 12, 14)
-        tot_tax_col = 18
+        widths = [6, 26, 14, 12, 11, 7, 12, 10, 34, 22, 15, 22, 13, 20, 14, 20, 13, 20, 20, 36]
+        sum_cols = (14, 16, 18, 19)
+        rate_cols = (17,)
+        text_id_cols = (3, 11, 12)
+        center_cols = (1, 4, 5, 6, 8, 13, 15)
+        tot_tax_col = 19
 
     total_cols = status_col
     for rr in (1, 2, 3):
@@ -1113,6 +1137,7 @@ def _write_ntnn_03_verbatim_sheet(
                 vals = [
                     stt, d.file_name, d.mst, d.ky_kkhai, loai_txt, lan_int, d.ngay_lap, ky_mode_txt,
                     cr.get("noi_dung", ""),
+                    cr.get("ten_nganh_nghe", ""),
                     cr.get("mst_nt", ""),
                     cr.get("hop_dong", ""),
                     cr.get("ngay_hd", ""),
