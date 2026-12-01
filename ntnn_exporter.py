@@ -88,14 +88,15 @@ def detect_ntnn_schema(
     year: Optional[int] = None,
 ) -> str:
     """
-    Nhận diện chính xác chuẩn mẫu tờ khai 01/NTNN:
-    - 'M14_SHIFTED' (Mẫu TT80/2021/TT-BTC — 15 cột: (1a) Tên nhà thầu, (1b) Tên ngành nghề, (2) MST NTNN,
-      (3) Số HĐ, (4) Ngày HĐ, (5) DT chưa gồm GTGT, (6) Ngày thanh toán, (7) DT GTGT, (8) Tỷ lệ GTGT,
-      (9) Thuế GTGT, (10) DT TNDN, (11) Tỷ lệ TNDN, (12) Miễn giảm, (13) Thuế TNDN, (14) Tổng thuế NSNN).
-    - 'TCT_NESTED' (Mẫu TT103/2014/TT-BTC chuẩn XML lồng TCT/HTKK: <BKThueNTNN>/<ThueNTNN> gồm ct1..ct5,
-      <ThueGTGT> ct6=DT GTGT, ct7=Tỷ lệ, ct8=nil, ct9=Thuế GTGT,
-      <ThueTNDN> ct10=DT TNDN, ct11=Tỷ lệ, ct12=Miễn giảm, ct13=Thuế TNDN, ct14=Tổng thuế).
-    - 'M13_FLAT' (Mẫu TT103 phẳng chỉ có ct1..ct13 không có ct14 và không có <ThueGTGT>/<ThueTNDN>).
+    Nhận diện chính xác chuẩn mẫu tờ khai Thuế Nhà Thầu Nước Ngoài (01/NTNN vs 03/NTNN, TT156/103 vs TT80):
+    - 'M03_TT156' (Mẫu 03/NTNN theo TT156/2013 & TT103/2014 — ĐÚNG 9 CỘT GỐC (1)..(9=6x7-8):
+      (1) Nội dung công việc, (2) Mã số thuế, (3) Hợp đồng số..ngày... tháng..., (4) Số tiền thanh toán kỳ này,
+      (5) Ngày thanh toán, Thuế TNDN: (6) Doanh thu tính thuế, (7) Tỷ lệ thuế TNDN,
+      (8) Số thuế được miễn giảm theo Hiệp định, (9=6x7-8) Thuế TNDN phải nộp — KHÔNG có cột GTGT!).
+    - 'M03_TT80' (Mẫu 03/NTNN theo TT80/2021 — 10/11 cột chỉ có Thuế TNDN, ct4=Ngày HĐ, ct5=Số tiền TT, ct6=Ngày TT, ct7..ct10=TNDN).
+    - 'M14_SHIFTED' (Mẫu 01/NTNN TT80/2021 — 15 cột: (1a), (1b), (2)..(14)).
+    - 'TCT_NESTED' (Mẫu 01/NTNN TT103/2014 chuẩn XML lồng TCT/HTKK: <ThueGTGT> ct6..ct9 + <ThueTNDN> ct10..ct13, ct14).
+    - 'M13_FLAT' (Mẫu 01/NTNN TT103 phẳng ct1..ct13).
     """
     scan_root = _get_main_declaration_root(root)
     all_tags: Set[str] = set()
@@ -120,11 +121,35 @@ def detect_ntnn_schema(
         "ngayhopdong", "ngayhd", "ngay_hd", "ngaykyhd",
         "tong_ct5", "tongct5", "tong_ct7", "tongct7",
     )
-    meta_txt = f"{mo_ta_bmau or ''} {ten_tkhai or ''}".lower()
-    ma_clean = (ma_tkhai or "").strip()
+    meta_txt = f"{ma_tkhai or ''} {mo_ta_bmau or ''} {ten_tkhai or ''}".lower()
+    ma_clean = (ma_tkhai or "").strip().upper()
+
+    is_03_meta = (
+        any(k in meta_txt for k in ("03/ntnn", "03-ntnn", "03_ntnn", "phương pháp khấu trừ, nộp thuế tndn theo tỷ lệ"))
+        or ma_clean in ("71", "402", "846", "03/NTNN")
+    )
+    has_gtgt_node = any(t in all_tags for t in ("thuegtgt", "dthutinhthuegtgt", "doanhthutinhthuegtgt", "thuegtgtpnop"))
+    has_ct11_to_14 = any(
+        t in all_tags
+        for t in ("ct11", "ct_11", "ct12", "ct_12", "ct13", "ct_13", "ct14", "ct_14", "tong_ct12", "tong_ct13", "tong_ct14", "tongct13", "tongct14")
+    )
+    has_ct10 = any(t in all_tags for t in ("ct10", "ct_10", "tong_ct10", "tongct10"))
+    has_ct6_to_9 = any(t in all_tags for t in ("ct6", "ct06", "ct_6", "ct9", "ct09", "ct_9", "tong_ct6", "tong_ct9"))
+
+    # 1. Nhận diện chính xác Mẫu 03/NTNN (TUYỆT ĐỐI không gộp nhầm sang 01/NTNN làm TNDN bị nhảy sang cột GTGT!)
+    if is_03_meta:
+        if ct4_is_date or ct6_is_date or ma_clean == "846" or any(t in all_tags for t in ("ct1a", "ct_1a", "tong_ct5", "tong_ct10")):
+            return "M03_TT80"
+        return "M03_TT156"
+    if not has_gtgt_node and not has_ct11_to_14:
+        if not has_ct10 and has_ct6_to_9:
+            return "M03_TT156"
+        if (ct4_is_date or ct6_is_date) and has_ct10:
+            return "M03_TT80"
+
     has_nested_or_14 = any(t in all_tags for t in ("thuentnn", "bkthuentnn", "thuegtgt", "thuetndn", "ct14", "ct_14", "tong_ct14"))
 
-    # Ưu tiên cấu trúc thẻ thực tế trong XML trước metadata:
+    # 2. Mẫu 01/NTNN theo cấu trúc thẻ thực tế trong XML:
     if ct4_is_date or ct6_is_date or any(t in all_tags for t in tt80_tags):
         return "M14_SHIFTED"
     if ct5_is_date:
@@ -210,6 +235,7 @@ def extract_ntnn_contract_rows_from_xml_root(
 
     sem_fin_keys = {
         "doanhthuchuagomgtgt", "dthuchuagtgt", "dthuchuabaogomthuegtgt",
+        "sotienthanhtoankynay", "sotienthanhtoan",
         "dthutinhthuegtgt", "doanhthutinhthuegtgt", "doanhthugtgt",
         "thuegtgtpnop", "thuegtgtphainop", "sothuegtgt",
         "dthutinhthuetndn", "doanhthutinhthuetndn", "doanhthutndn",
@@ -228,24 +254,64 @@ def extract_ntnn_contract_rows_from_xml_root(
         ten_nganh_nghe = ""
         ngay_hd = ""
         if is_sem:
-            noi_dung = _pick_str(cmap, ("tennhathau", "tenntnn", "ten_ntnn", "tennhathaunuocngoai", "noidung", "tenhhdv", "ct1a", "ct_1a", "ct01a", "ct1", "ct01"))
+            noi_dung = _pick_str(cmap, ("tennhathau", "tenntnn", "ten_ntnn", "tennhathaunuocngoai", "noidungcongviec", "noidung", "tenhhdv", "ct1a", "ct_1a", "ct01a", "ct1", "ct01"))
             ten_nganh_nghe = _pick_str(cmap, ("tennganhnghe", "nganhnghe", "nganhnghekd", "ten_nganh_nghe", "ct1b", "ct_1b", "ct01b"))
             mst_nt = _pick_str(cmap, ("mstnhathau", "mstntnn", "mst_ntnn", "masothue", "ct2", "ct02"))
             hop_dong = _pick_str(cmap, ("sohopdong", "sohd", "so_hd", "hopdong.so", "hopdong", "ct3", "ct03"))
             ngay_hd = _pick_str(cmap, ("ngayhopdong", "ngayhd", "ngay_hd", "ngaykyhd", "hopdong.ngay", "ct4", "ct04"))
-            if ngay_hd and not _looks_like_date(ngay_hd) and schema != "M14_SHIFTED":
+            if ngay_hd and not _looks_like_date(ngay_hd) and schema not in ("M14_SHIFTED", "M03_TT80"):
                 ngay_hd = ""
-            dt_chua = _pick_num(cmap, ("doanhthuchuagomgtgt", "dthuchuagtgt", "dthuchuabaogomthuegtgt", "doanhthuchuabaogomthuegtgt", "dthu_chua_gtgt", "ct5" if schema == "M14_SHIFTED" else "ct4", "ct05" if schema == "M14_SHIFTED" else "ct04"))
-            ngay_tt = _pick_str(cmap, ("ngaythanhtoan", "ngaytt", "ngay_tt", "ct6" if schema == "M14_SHIFTED" else "ct5", "ct06" if schema == "M14_SHIFTED" else "ct05"))
-            dt_g = _pick_num(cmap, ("dthutinhthuegtgt", "doanhthutinhthuegtgt", "doanhthugtgt", "thuegtgt.doanhthutinhthue", "thuegtgt.dthutinhthue"))
-            tl_g = _pick_num(cmap, ("tylegtgt", "tyletinhthuegtgt", "thuesuatgtgt", "thuegtgt.tyle"))
-            th_g = _pick_num(cmap, ("thuegtgtpnop", "thuegtgtphainop", "sothuegtgt", "thuegtgt", "thuegtgt.sothuepnop"))
-            dt_t = _pick_num(cmap, ("dthutinhthuetndn", "doanhthutinhthuetndn", "doanhthutndn", "thuetndn.doanhthutinhthue", "thuetndn.dthutinhthue"))
-            tl_t = _pick_num(cmap, ("tyletndn", "tyletinhthuetndn", "thuesuattndn", "thuetndn.tyle"))
-            mg_t = _pick_num(cmap, ("thuemiengiam", "sothuemiengiam", "sothueduocmiengiam", "miengiam", "thuetndn.miengiam"))
+            dt_chua = _pick_num(cmap, ("sotienthanhtoankynay", "sotienthanhtoan", "doanhthuchuagomgtgt", "dthuchuagtgt", "dthuchuabaogomthuegtgt", "doanhthuchuabaogomthuegtgt", "dthu_chua_gtgt", "ct5" if schema in ("M14_SHIFTED", "M03_TT80") else "ct4", "ct05" if schema in ("M14_SHIFTED", "M03_TT80") else "ct04"))
+            ngay_tt = _pick_str(cmap, ("ngaythanhtoan", "ngaytt", "ngay_tt", "ct6" if schema in ("M14_SHIFTED", "M03_TT80") else "ct5", "ct06" if schema in ("M14_SHIFTED", "M03_TT80") else "ct05"))
+            dt_g = 0.0 if schema in ("M03_TT156", "M03_TT80") else _pick_num(cmap, ("dthutinhthuegtgt", "doanhthutinhthuegtgt", "doanhthugtgt", "thuegtgt.doanhthutinhthue", "thuegtgt.dthutinhthue"))
+            tl_g = 0.0 if schema in ("M03_TT156", "M03_TT80") else _pick_num(cmap, ("tylegtgt", "tyletinhthuegtgt", "thuesuatgtgt", "thuegtgt.tyle"))
+            th_g = 0.0 if schema in ("M03_TT156", "M03_TT80") else _pick_num(cmap, ("thuegtgtpnop", "thuegtgtphainop", "sothuegtgt", "thuegtgt", "thuegtgt.sothuepnop"))
+            dt_t = _pick_num(cmap, ("dthutinhthuetndn", "doanhthutinhthuetndn", "doanhthutndn", "thuetndn.doanhthutinhthue", "thuetndn.dthutinhthue", "doanhthutinhthue", "dthutinhthue"))
+            tl_t = _pick_num(cmap, ("tyletndn", "tylethuetndn", "tyletinhthuetndn", "thuesuattndn", "thuetndn.tyle"))
+            mg_t = _pick_num(cmap, ("thuemiengiam", "sothuemiengiam", "sothueduocmiengiam", "sothueduocmiengiamtheohiepdinh", "miengiam", "thuetndn.miengiam"))
             th_t = _pick_num(cmap, ("thuetndnpnop", "thuetndnphainop", "sothuetndn", "thuetndn", "thuetndn.sothuepnop"))
             tot = _pick_num(cmap, ("tongthuepnop", "tongthuephainop", "tongsothuepnop", "tongthue"))
-            row_schema = "M14_SHIFTED" if (schema == "M14_SHIFTED" or ten_nganh_nghe or ngay_hd) else "Semantic"
+            if schema in ("M03_TT156", "M03_TT80"):
+                row_schema = schema
+            else:
+                row_schema = "M14_SHIFTED" if (schema == "M14_SHIFTED" or ten_nganh_nghe or ngay_hd) else "Semantic"
+        elif schema == "M03_TT156":
+            # Chuẩn NGUYÊN BẢN 100% Mẫu 03/NTNN (9 cột (1)..(9=6x7-8)):
+            # (1) Nội dung công việc, (2) Mã số thuế, (3) Hợp đồng số..ngày... tháng...,
+            # (4) Số tiền thanh toán kỳ này, (5) Ngày thanh toán,
+            # Thuế TNDN: (6) Doanh thu tính thuế, (7) Tỷ lệ thuế TNDN, (8) Số thuế được miễn giảm theo Hiệp định, (9=6x7-8) Thuế TNDN phải nộp
+            noi_dung = _pick_str(cmap, ("ct1", "ct01", "ct_1", "noidungcongviec", "noidung"))
+            mst_nt = _pick_str(cmap, ("ct2", "ct02", "ct_2", "mstnhathau", "masothue"))
+            hop_dong = _pick_str(cmap, ("ct3", "ct03", "ct_3", "sohopdong", "hopdong"))
+            dt_chua = _pick_num(cmap, ("ct4", "ct04", "ct_4", "sotienthanhtoankynay"))
+            ngay_tt = _pick_str(cmap, ("ct5", "ct05", "ct_5", "ngaythanhtoan"))
+            dt_g = 0.0
+            tl_g = 0.0
+            th_g = 0.0
+            dt_t = _pick_num(cmap, ("ct6", "ct06", "ct_6", "thuetndn.ct6"))
+            tl_t = _pick_num(cmap, ("ct7", "ct07", "ct_7", "thuetndn.ct7"))
+            mg_t = _pick_num(cmap, ("ct8", "ct08", "ct_8", "thuetndn.ct8"))
+            th_t = _pick_num(cmap, ("ct9", "ct09", "ct_9", "thuetndn.ct9"))
+            tot = th_t
+            row_schema = "M03_TT156"
+        elif schema == "M03_TT80":
+            # Chuẩn Mẫu 03/NTNN theo TT80/2021 (chỉ có Thuế TNDN, không có GTGT):
+            noi_dung = _pick_str(cmap, ("ct1a", "ct_1a", "ct01a", "ct1", "ct01", "ct_1", "noidungcongviec", "noidung"))
+            ten_nganh_nghe = _pick_str(cmap, ("ct1b", "ct_1b", "ct01b", "tennganhnghe"))
+            mst_nt = _pick_str(cmap, ("ct2", "ct02", "ct_2", "mstnhathau", "mstntnn"))
+            hop_dong = _pick_str(cmap, ("ct3", "ct03", "ct_3", "sohopdong"))
+            ngay_hd = _pick_str(cmap, ("ct4", "ct04", "ct_4", "ngayhopdong"))
+            dt_chua = _pick_num(cmap, ("ct5", "ct05", "ct_5", "sotienthanhtoankynay"))
+            ngay_tt = _pick_str(cmap, ("ct6", "ct06", "ct_6", "ngaythanhtoan"))
+            dt_g = 0.0
+            tl_g = 0.0
+            th_g = 0.0
+            dt_t = _pick_num(cmap, ("ct7", "ct07", "ct_7", "dthutinhthuetndn"))
+            tl_t = _pick_num(cmap, ("ct8", "ct08", "ct_8", "tyletndn"))
+            mg_t = _pick_num(cmap, ("ct9", "ct09", "ct_9", "thuemiengiam"))
+            th_t = _pick_num(cmap, ("ct10", "ct_10", "thuetndnpnop"))
+            tot = th_t
+            row_schema = "M03_TT80"
         elif schema == "TCT_NESTED":
             # Chuẩn XML chính thức TT103/2014 (13 cột):
             # ct1=Nội dung, ct2=MST, ct3=Hợp đồng, ct4=DT chưa gồm GTGT, ct5=Ngày thanh toán,
@@ -353,7 +419,21 @@ def extract_ntnn_totals_from_xml_root(
         "schema": contract_rows[0]["schema"] if contract_rows else schema,
     }
 
-    if schema == "TCT_NESTED":
+    if schema == "M03_TT156":
+        tot_dt_chua = {"tong_ct4", "tongct4", "tong_ct04", "ct4_tong", "tongsotienthanhtoan"}
+        tot_dt_g: Set[str] = set()
+        tot_th_g: Set[str] = set()
+        tot_dt_t = {"tong_ct6", "tongct6", "tong_ct06", "ct6_tong", "tongdoanhthutndn", "tongdthutinhthuetndn"}
+        tot_th_t = {"tong_ct9", "tongct9", "tong_ct09", "ct9_tong", "tongthuetndn", "tongthuetndnpnop"}
+        tot_all = {"tong_ct9", "tongct9", "tong_ct09", "ct9_tong", "tongthuepnop", "tongthuephainop"}
+    elif schema == "M03_TT80":
+        tot_dt_chua = {"tong_ct5", "tongct5", "tong_ct05", "ct5_tong", "tongsotienthanhtoan"}
+        tot_dt_g = set()
+        tot_th_g = set()
+        tot_dt_t = {"tong_ct7", "tongct7", "tong_ct07", "ct7_tong", "tongdoanhthutndn", "tongdthutinhthuetndn"}
+        tot_th_t = {"tong_ct10", "tongct10", "ct10_tong", "tongthuetndn", "tongthuetndnpnop"}
+        tot_all = {"tong_ct10", "tongct10", "ct10_tong", "tongthuepnop", "tongthuephainop"}
+    elif schema == "TCT_NESTED":
         tot_dt_chua = {"tong_ct4", "tong_ct04", "ct4_tong", "tongdoanhthuchuagomgtgt"}
         tot_dt_g = {"tong_ct6", "tong_ct06", "ct6_tong", "tongdoanhthugtgt", "tongdthutinhthuegtgt"}
         tot_th_g = {"tong_ct9", "tong_ct09", "ct9_tong", "tongthuegtgt", "tongthuegtgtpnop"}
@@ -833,6 +913,222 @@ def get_ntnn_contract_rows(d: TaxDeclaration) -> List[Dict[str, Any]]:
     }]
 
 
+def _write_ntnn_03_verbatim_sheet(
+    wb: openpyxl.Workbook,
+    declarations_03: List[TaxDeclaration],
+    dup_notes: Dict[int, str],
+    existing_sheets: Set[str],
+    sheet_name: str,
+) -> None:
+    """
+    Xuất NGUYÊN BẢN 100% tiêu đề 3 dòng và đúng 9 cột chỉ tiêu (1)..(9=6x7-8) của Tờ khai Mẫu 03/NTNN:
+    - Dòng 1: Nội dung công việc | Mã số thuế | Hợp đồng số..ngày... tháng... | Số tiền thanh toán kỳ này | Ngày thanh toán | Thuế TNDN (gộp 6..9)
+    - Dòng 2: ... | Doanh thu tính thuế | Tỷ lệ thuế TNDN | Số thuế được miễn giảm theo Hiệp định | Thuế TNDN phải nộp
+    - Dòng 3: (1) | (2) | (3) | (4) | (5) | (6) | (7) | (8) | (9=6x7-8)
+    """
+    if not declarations_03:
+        return
+    if sheet_name in wb.sheetnames:
+        del wb[sheet_name]
+    existing_sheets.add(sheet_name)
+    ws = wb.create_sheet(title=sheet_name)
+
+    f_hdr = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
+    f_code = Font(name="Calibri", size=9, bold=True, color="1F4E78")
+    fill_hdr = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    fill_code = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    fill_tot = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    fill_dup = PatternFill(start_color="FCE4D6", end_color="FCE4D6", fill_type="solid")
+    f_reg = Font(name="Calibri", size=9)
+    f_bold = Font(name="Calibri", size=9, bold=True)
+    f_dup = Font(name="Calibri", size=9, bold=True, color="9C0006")
+    thin = Side(style="thin", color="000000")
+    b_thin = Border(left=thin, right=thin, top=thin, bottom=thin)
+    al_c = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    al_l = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    al_r = Alignment(horizontal="right", vertical="center")
+
+    use_03_tt80 = any(
+        cr.get("schema") == "M03_TT80" or bool(cr.get("ngay_hd"))
+        for d in declarations_03
+        for cr in get_ntnn_contract_rows(d)
+    )
+
+    meta_cols = ["STT", "Tên file XML", "MST nộp thay", "Kỳ kê khai", "Loại TK", "Lần BS", "Ngày lập", "Kiểu kỳ"]
+    ws.row_dimensions[1].height = 24
+    ws.row_dimensions[2].height = 28
+    ws.row_dimensions[3].height = 20
+
+    for ci, m_title in enumerate(meta_cols, start=1):
+        ws.cell(1, ci, m_title)
+        ws.merge_cells(start_row=1, start_column=ci, end_row=3, end_column=ci)
+
+    if not use_03_tt80:
+        # ĐÚNG NGUYÊN BẢN 100% MẪU 03/NTNN (9 cột (1)..(9=6x7-8))
+        decl_r1 = [
+            (9, "Nội dung công việc", True),
+            (10, "Mã số thuế", True),
+            (11, "Hợp đồng số..ngày... tháng...", True),
+            (12, "Số tiền thanh toán kỳ này", True),
+            (13, "Ngày thanh toán", True),
+        ]
+        for ci, txt, merge_12 in decl_r1:
+            ws.cell(1, ci, txt)
+            if merge_12:
+                ws.merge_cells(start_row=1, start_column=ci, end_row=2, end_column=ci)
+        ws.cell(1, 14, "Thuế TNDN")
+        ws.merge_cells(start_row=1, start_column=14, end_row=1, end_column=17)
+        ws.cell(2, 14, "Doanh thu tính thuế")
+        ws.cell(2, 15, "Tỷ lệ thuế TNDN")
+        ws.cell(2, 16, "Số thuế được miễn giảm theo Hiệp định")
+        ws.cell(2, 17, "Thuế TNDN phải nộp")
+        codes = ["(1)", "(2)", "(3)", "(4)", "(5)", "(6)", "(7)", "(8)", "(9=6x7-8)"]
+        for offset, code_txt in enumerate(codes):
+            ws.cell(3, 9 + offset, code_txt)
+        status_col = 18
+        ws.cell(1, status_col, "Trạng thái / Báo trùng")
+        ws.merge_cells(start_row=1, start_column=status_col, end_row=3, end_column=status_col)
+        widths = [6, 26, 14, 12, 11, 7, 12, 10, 34, 15, 26, 20, 14, 20, 13, 20, 20, 36]
+        sum_cols = (12, 14, 16, 17)
+        rate_cols = (15,)
+        text_id_cols = (3, 10, 11)
+        center_cols = (1, 4, 5, 6, 8, 13)
+        tot_tax_col = 17
+    else:
+        # Mẫu 03/NTNN theo TT80/2021 (tách Hợp đồng Số (3) & Ngày (4) -> (1)..(10=7x8-9))
+        for ci, txt in ((9, "Nội dung công việc"), (10, "Mã số thuế")):
+            ws.cell(1, ci, txt)
+            ws.merge_cells(start_row=1, start_column=ci, end_row=2, end_column=ci)
+        ws.cell(1, 11, "Hợp đồng")
+        ws.merge_cells(start_row=1, start_column=11, end_row=1, end_column=12)
+        ws.cell(2, 11, "Số")
+        ws.cell(2, 12, "Ngày/tháng/năm")
+        for ci, txt in ((13, "Số tiền thanh toán kỳ này"), (14, "Ngày thanh toán")):
+            ws.cell(1, ci, txt)
+            ws.merge_cells(start_row=1, start_column=ci, end_row=2, end_column=ci)
+        ws.cell(1, 15, "Thuế TNDN")
+        ws.merge_cells(start_row=1, start_column=15, end_row=1, end_column=18)
+        ws.cell(2, 15, "Doanh thu tính thuế")
+        ws.cell(2, 16, "Tỷ lệ thuế TNDN")
+        ws.cell(2, 17, "Số thuế được miễn giảm theo Hiệp định")
+        ws.cell(2, 18, "Thuế TNDN phải nộp")
+        codes = ["(1)", "(2)", "(3)", "(4)", "(5)", "(6)", "(7)", "(8)", "(9)", "(10=7x8-9)"]
+        for offset, code_txt in enumerate(codes):
+            ws.cell(3, 9 + offset, code_txt)
+        status_col = 19
+        ws.cell(1, status_col, "Trạng thái / Báo trùng")
+        ws.merge_cells(start_row=1, start_column=status_col, end_row=3, end_column=status_col)
+        widths = [6, 26, 14, 12, 11, 7, 12, 10, 34, 15, 18, 14, 20, 14, 20, 13, 20, 20, 36]
+        sum_cols = (13, 15, 17, 18)
+        rate_cols = (16,)
+        text_id_cols = (3, 10, 11)
+        center_cols = (1, 4, 5, 6, 8, 12, 14)
+        tot_tax_col = 18
+
+    total_cols = status_col
+    for rr in (1, 2, 3):
+        for cc in range(1, total_cols + 1):
+            c = ws.cell(rr, cc)
+            c.border = b_thin
+            c.alignment = al_c
+            if rr == 3 and 9 <= cc < status_col:
+                c.font = f_code
+                c.fill = fill_code
+            else:
+                c.font = f_hdr
+                c.fill = fill_hdr
+
+    for ci, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(ci)].width = w
+    ws.freeze_panes = "E4"
+
+    cur_r = 4
+    stt = 0
+    dup_in_sheet = 0
+    for d in sorted(declarations_03, key=_sort_key_ntnn):
+        lan_int = int(d.so_lan) if str(d.so_lan or "").isdigit() else 0
+        loai_txt = "Bổ sung" if lan_int > 0 else "Chính thức"
+        ky_mode_txt = "Lần PS" if is_ntnn_per_occurrence(d) else "Tháng/Kỳ"
+        dup_msg = dup_notes.get(id(d), "")
+        status_txt = dup_msg if dup_msg else "Hợp lệ"
+        is_dup = bool(dup_msg)
+        if is_dup:
+            dup_in_sheet += 1
+        for cr in get_ntnn_contract_rows(d):
+            stt += 1
+            if not use_03_tt80:
+                vals = [
+                    stt, d.file_name, d.mst, d.ky_kkhai, loai_txt, lan_int, d.ngay_lap, ky_mode_txt,
+                    cr.get("noi_dung", ""),
+                    cr.get("mst_nt", ""),
+                    cr.get("hop_dong", ""),
+                    round(float(cr.get("dt_chua_gtgt", 0.0))),
+                    cr.get("ngay_tt", ""),
+                    round(float(cr.get("dt_tndn", 0.0))),
+                    float(cr.get("ty_le_tndn", 0.0)),
+                    round(float(cr.get("mien_giam", 0.0))),
+                    round(float(cr.get("thue_tndn", 0.0))),
+                    status_txt,
+                ]
+            else:
+                vals = [
+                    stt, d.file_name, d.mst, d.ky_kkhai, loai_txt, lan_int, d.ngay_lap, ky_mode_txt,
+                    cr.get("noi_dung", ""),
+                    cr.get("mst_nt", ""),
+                    cr.get("hop_dong", ""),
+                    cr.get("ngay_hd", ""),
+                    round(float(cr.get("dt_chua_gtgt", 0.0))),
+                    cr.get("ngay_tt", ""),
+                    round(float(cr.get("dt_tndn", 0.0))),
+                    float(cr.get("ty_le_tndn", 0.0)),
+                    round(float(cr.get("mien_giam", 0.0))),
+                    round(float(cr.get("thue_tndn", 0.0))),
+                    status_txt,
+                ]
+            for ci, v in enumerate(vals, start=1):
+                c = ws.cell(cur_r, ci, v)
+                if is_dup:
+                    c.font = f_dup if ci in (tot_tax_col, status_col) else f_reg
+                    c.fill = fill_dup
+                else:
+                    c.font = f_bold if ci == tot_tax_col else f_reg
+                c.border = b_thin
+                if ci in text_id_cols:
+                    c.number_format = "@"
+                    c.alignment = al_l
+                elif ci == 7:
+                    c.number_format = "dd/mm/yyyy"
+                    c.alignment = al_c
+                elif ci in center_cols:
+                    c.alignment = al_c
+                elif ci in rate_cols:
+                    c.number_format = "0.##"
+                    c.alignment = al_r
+                elif ci in sum_cols:
+                    c.number_format = "#,##0"
+                    c.alignment = al_r
+                else:
+                    c.alignment = al_l
+            cur_r += 1
+
+    if stt > 0:
+        r_end = cur_r - 1
+        status_col_l = get_column_letter(status_col)
+        ws.cell(cur_r, 9, "TỔNG CỘNG (không tính tờ khai trùng)").alignment = al_c
+        for ci in sum_cols:
+            col_l = get_column_letter(ci)
+            c = ws.cell(cur_r, ci, f'=SUMIF(${status_col_l}$4:${status_col_l}${r_end},"Hợp lệ",{col_l}4:{col_l}{r_end})')
+            c.number_format = "#,##0"
+            c.alignment = al_r
+        if dup_in_sheet:
+            ws.cell(cur_r, status_col, f"Có {dup_in_sheet} tờ khai trùng (KHÔNG cộng vào Tổng cộng & đã loại khỏi So Thue NTNN Cuoi)").alignment = al_l
+        for ci in range(1, total_cols + 1):
+            c = ws.cell(cur_r, ci)
+            c.font = f_bold
+            c.fill = fill_tot
+            c.border = b_thin
+
+
 def write_ntnn_timeline_sheet(
     wb: openpyxl.Workbook,
     declarations: List[TaxDeclaration],
@@ -840,21 +1136,37 @@ def write_ntnn_timeline_sheet(
     sheet_name: str = "So Thue NTNN TH",
 ) -> None:
     """
-    Sheet 1: Xuất NGUYÊN BẢN chi tiết từng dòng hợp đồng đúng 13 cột (1)..(13) của Mẫu 01/NTNN
-    (cột 1 Nội dung -> cột 2 MST -> cột 3 Hợp đồng -> cột 4 Doanh thu chưa gồm GTGT -> cột 5 Ngày thanh toán ->
-     cột 6..8 GTGT -> cột 9..12 TNDN -> cột 13 Tổng thuế NSNN), kèm cột Báo trùng ở cuối.
+    Sheet 1: Xuất NGUYÊN BẢN chi tiết từng dòng hợp đồng đúng theo mẫu tờ khai gốc:
+    - Nếu là tờ khai Mẫu 03/NTNN: Xuất nguyên bản 100% 3 dòng tiêu đề & 9 cột (1)..(9=6x7-8) của 03/NTNN (không tự chèn cột GTGT!).
+    - Nếu là tờ khai Mẫu 01/NTNN: Xuất nguyên bản 13 cột (TT103) hoặc 15 cột (TT80).
+    - Nếu đơn vị có đồng thời cả 01/NTNN và 03/NTNN: Tách riêng 2 sheet nguyên bản ('So Thue NTNN TH' cho 01/NTNN và 'So Thue 03_NTNN TH' cho 03/NTNN) để không bao giờ trộn lệch chỉ tiêu!
     """
     if not declarations:
         return
+
+    dup_notes = find_ntnn_duplicates(declarations)
+    sorted_decls = sorted(declarations, key=_sort_key_ntnn)
+
+    decls_03: List[TaxDeclaration] = []
+    decls_01: List[TaxDeclaration] = []
+    for d in sorted_decls:
+        crows = get_ntnn_contract_rows(d)
+        if crows and all(cr.get("schema") in ("M03_TT156", "M03_TT80") for cr in crows):
+            decls_03.append(d)
+        else:
+            decls_01.append(d)
+
+    if decls_03 and not decls_01:
+        _write_ntnn_03_verbatim_sheet(wb, decls_03, dup_notes, existing_sheets, sheet_name=sheet_name)
+        return
+
     if sheet_name in wb.sheetnames:
         del wb[sheet_name]
     existing_sheets.add(sheet_name)
     ws = wb.create_sheet(title=sheet_name)
 
-    dup_notes = find_ntnn_duplicates(declarations)
-    sorted_decls = sorted(declarations, key=_sort_key_ntnn)
     preloaded_rows: List[Tuple[TaxDeclaration, List[Dict[str, Any]]]] = [
-        (d, get_ntnn_contract_rows(d)) for d in sorted_decls
+        (d, get_ntnn_contract_rows(d)) for d in decls_01
     ]
     use_tt80_layout = any(
         cr.get("schema") == "M14_SHIFTED" or bool(cr.get("ten_nganh_nghe")) or bool(cr.get("ngay_hd"))
@@ -1016,6 +1328,9 @@ def write_ntnn_timeline_sheet(
             c.fill = fill_tot
             c.border = b_thin
         ws.auto_filter.ref = f"A1:{get_column_letter(total_cols)}{r_end}"
+
+    if decls_03:
+        _write_ntnn_03_verbatim_sheet(wb, decls_03, dup_notes, existing_sheets, sheet_name="So Thue 03_NTNN TH")
 
 
 def write_ntnn_cuoi_sheet(

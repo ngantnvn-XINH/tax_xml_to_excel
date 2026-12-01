@@ -2390,6 +2390,96 @@ class TestTaxXmlToExcel(unittest.TestCase):
             self.assertEqual(ws_pt["B7"].value, 2023)
             self.assertIn("KQHDSXKD'!", str(ws_pt["C7"].value))
 
+    def test_v18_ntnn_03_verbatim_9_columns_no_gtgt_corruption(self) -> None:
+        """
+        Khóa cứng Mẫu 03/NTNN (9 cột gốc (1)..(9=6x7-8)):
+        - Đọc đúng ct1=Nội dung công việc, ct2=MST, ct3=Hợp đồng, ct4=Số tiền thanh toán kỳ này, ct5=Ngày thanh toán,
+          ct6=DT tính thuế TNDN, ct7=Tỷ lệ TNDN, ct8=Miễn giảm Hiệp định, ct9=Thuế TNDN phải nộp (TUYỆT ĐỐI không đẩy sang GTGT!).
+        - Xuất nguyên bản 100% tiêu đề 3 dòng và đúng 9 mã cột (1)..(9=6x7-8) trên sheet tổng hợp!
+        """
+        from excel_exporter import export_to_excel
+        from tax_parser import parse_tax_xml
+
+        xml_03_ntnn = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu>
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue>
+        <maTKhai>71</maTKhai>
+        <tenTKhai>Tờ khai thuế nhà thầu nước ngoài (03/NTNN)</tenTKhai>
+        <soLan>0</soLan>
+        <ngayLapTKhai>2019-07-15</ngayLapTKhai>
+        <KyKKhaiThue>
+          <kieuKy>D</kieuKy><kyKKhai>10/07/2019</kyKKhai>
+          <kyKKhaiTuNgay>2019-07-10</kyKKhaiTuNgay><kyKKhaiDenNgay>2019-07-10</kyKKhaiDenNgay>
+        </KyKKhaiThue>
+      </TKhaiThue>
+      <NNT><mst>0100000099</mst><tenNNT>CTY MAU B</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh>
+      <BKThueNTNN>
+        <ThueNTNN id="ID_1">
+          <ct1>Dịch vụ kỹ thuật chuyển giao dây chuyền</ct1>
+          <ct2>0108889999</ct2>
+          <ct3>HĐ số 12/2019 ngày 01/06/2019</ct3>
+          <ct4>200000000</ct4>
+          <ct5>2019-07-10</ct5>
+          <ThueTNDN>
+            <ct6>200000000</ct6>
+            <ct7>5</ct7>
+            <ct8>2000000</ct8>
+            <ct9>8000000</ct9>
+          </ThueTNDN>
+        </ThueNTNN>
+      </BKThueNTNN>
+      <tong_ct4>200000000</tong_ct4>
+      <tong_ct6>200000000</tong_ct6>
+      <tong_ct8>2000000</tong_ct8>
+      <tong_ct9>8000000</tong_ct9>
+    </CTieuTKhaiChinh>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = os.path.join(tmpdir, "03_ntnn_2019.xml")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(xml_03_ntnn)
+            d = parse_tax_xml(p)
+            self.assertEqual(d.tax_type, "NTNN")
+            self.assertEqual(d.indicators["_ntnn_schema"], "M03_TT156")
+            self.assertEqual(round(d.indicators["_ntnn_dt_chua_gtgt"]), 200_000_000)
+            self.assertEqual(round(d.indicators["_ntnn_dt_gtgt"]), 0)
+            self.assertEqual(round(d.indicators["_ntnn_thue_gtgt"]), 0)
+            self.assertEqual(round(d.indicators["_ntnn_dt_tndn"]), 200_000_000)
+            self.assertEqual(round(d.indicators["_ntnn_thue_tndn"]), 8_000_000)
+            self.assertEqual(round(d.indicators["_ntnn_tong_thue"]), 8_000_000)
+
+            out_x = os.path.join(tmpdir, "out_03ntnn.xlsx")
+            export_to_excel([d], out_x)
+            wb = openpyxl.load_workbook(out_x, data_only=False)
+            ws_th = wb["So Thue NTNN TH"]
+            # Kiểm tra nguyên bản 100% tiêu đề & mã chỉ tiêu (1)..(9=6x7-8)
+            self.assertEqual(ws_th.cell(1, 9).value, "Nội dung công việc")
+            self.assertEqual(ws_th.cell(1, 10).value, "Mã số thuế")
+            self.assertEqual(ws_th.cell(1, 11).value, "Hợp đồng số..ngày... tháng...")
+            self.assertEqual(ws_th.cell(1, 12).value, "Số tiền thanh toán kỳ này")
+            self.assertEqual(ws_th.cell(1, 13).value, "Ngày thanh toán")
+            self.assertEqual(ws_th.cell(1, 14).value, "Thuế TNDN")
+            self.assertEqual(ws_th.cell(2, 14).value, "Doanh thu tính thuế")
+            self.assertEqual(ws_th.cell(2, 15).value, "Tỷ lệ thuế TNDN")
+            self.assertEqual(ws_th.cell(2, 16).value, "Số thuế được miễn giảm theo Hiệp định")
+            self.assertEqual(ws_th.cell(2, 17).value, "Thuế TNDN phải nộp")
+            self.assertEqual(
+                [ws_th.cell(3, c).value for c in range(9, 18)],
+                ["(1)", "(2)", "(3)", "(4)", "(5)", "(6)", "(7)", "(8)", "(9=6x7-8)"],
+            )
+            # Kiểm tra dòng số liệu (dòng 4) khớp tuyệt đối tờ khai
+            self.assertEqual(ws_th.cell(4, 12).value, 200_000_000)
+            self.assertEqual(ws_th.cell(4, 14).value, 200_000_000)
+            self.assertEqual(ws_th.cell(4, 15).value, 5)
+            self.assertEqual(ws_th.cell(4, 16).value, 2_000_000)
+            self.assertEqual(ws_th.cell(4, 17).value, 8_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()
