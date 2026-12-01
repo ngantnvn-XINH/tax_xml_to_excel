@@ -2626,6 +2626,79 @@ class TestTaxXmlToExcel(unittest.TestCase):
             self.assertEqual(ws_c.cell(2, 13).value, 200_000_000)
             self.assertEqual(ws_c.cell(2, 17).value, 9_000_000)
 
+    def test_v21_ntnn_03_tt156_ma73_and_04_ntnn_ma922_separation(self) -> None:
+        """
+        Khóa cứng chống lệch/trống số liệu khi đơn vị có đồng thời:
+        1. Tờ khai 03/NTNN TT156 (maTKhai=73, có <tongct4/6/8/9>): PHẢI giữ nguyên schema M03_TT156 (không bị nhận nhầm sang M03_TT80!).
+        2. Tờ khai Quyết toán 04/NTNN (maTKhai=922): PHẢI tách riêng sang sheet nguyên bản 'To_Khai_04_NTNN', không lẫn vào 'So Thue NTNN Cuoi'!
+        """
+        from excel_exporter import export_to_excel
+        from tax_parser import parse_tax_xml
+
+        xml_73 = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu xmlns="http://kekhaithue.gdt.gov.vn/TKhaiThue">
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>73</maTKhai><tenTKhai>Tờ khai thuế nhà thầu nước ngoài - MẪU SỐ 03/NTNN</tenTKhai>
+        <moTaBMau>(Ban hành kèm theo Thông tư số 156/2013/TT-BTC)</moTaBMau>
+        <soLan>0</soLan><ngayLapTKhai>2021-01-10</ngayLapTKhai>
+        <KyKKhaiThue><kieuKy>D</kieuKy><kyKKhai>04/01/2021</kyKKhai>
+          <kyKKhaiTuNgay>04/01/2021</kyKKhaiTuNgay><kyKKhaiDenNgay>04/01/2021</kyKKhaiDenNgay>
+        </KyKKhaiThue>
+      </TKhaiThue>
+      <NNT><mst>0100000099</mst><tenNNT>CTY TEST 73</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh>
+      <BKThueNTNN><ThueNTNN>
+        <ct1>Dịch vụ kỹ thuật</ct1><ct2>0108889999</ct2><ct3>HD-73</ct3><ct4>100000000</ct4><ct5>2021-01-04</ct5>
+        <ThueTNDN><ct6>95000000</ct6><ct7>5</ct7><ct8>0</ct8><ct9>4750000</ct9></ThueTNDN>
+      </ThueNTNN></BKThueNTNN>
+      <tongct4>100000000</tongct4><tongct6>95000000</tongct6><tongct8>0</tongct8><tongct9>4750000</tongct9>
+    </CTieuTKhaiChinh>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+
+        xml_922 = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu xmlns="http://kekhaithue.gdt.gov.vn/TKhaiThue">
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>922</maTKhai><tenTKhai>TỜ KHAI QUYẾT TOÁN THUẾ NHÀ THẦU NƯỚC NGOÀI - MẪU SỐ 04/NTNN</tenTKhai>
+        <soLan>1</soLan><ngayLapTKhai>2025-10-01</ngayLapTKhai>
+        <KyKKhaiThue><kieuKy>Y</kieuKy><kyKKhai>2025</kyKKhai></KyKKhaiThue>
+      </TKhaiThue>
+      <NNT><mst>0100000099</mst><tenNNT>CTY TEST 922</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh>
+      <CT09><soHopDong>HD-QT-2025</soHopDong><ngayHopDong>2020-04-01</ngayHopDong></CT09>
+      <GiaTriHDong><keKhai>300000000</keKhai><quyetToan>300000000</quyetToan><chenhLech>0</chenhLech></GiaTriHDong>
+      <SoThueTNDNPNop><keKhai>15000000</keKhai><quyetToan>15000000</quyetToan><chenhLech>0</chenhLech></SoThueTNDNPNop>
+    </CTieuTKhaiChinh>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p73 = os.path.join(tmpdir, "73.xml")
+            p922 = os.path.join(tmpdir, "922.xml")
+            with open(p73, "w", encoding="utf-8") as f:
+                f.write(xml_73)
+            with open(p922, "w", encoding="utf-8") as f:
+                f.write(xml_922)
+            d73, d922 = parse_tax_xml(p73), parse_tax_xml(p922)
+            self.assertEqual(d73.indicators["_ntnn_schema"], "M03_TT156")
+            self.assertEqual(round(d73.indicators["_ntnn_dt_chua_gtgt"]), 100_000_000)
+            self.assertEqual(round(d73.indicators["_ntnn_thue_tndn"]), 4_750_000)
+
+            out_x = os.path.join(tmpdir, "out_73_922.xlsx")
+            export_to_excel([d73, d922], out_x)
+            wb = openpyxl.load_workbook(out_x, data_only=False)
+            self.assertIn("To_Khai_04_NTNN", wb.sheetnames)
+            ws_04 = wb["To_Khai_04_NTNN"]
+            self.assertEqual(ws_04.cell(2, 9).value, "HD-QT-2025")
+            # So Thue NTNN Cuoi chỉ chứa tờ khai 73 (không lẫn dòng 0đ của 04/NTNN)
+            ws_c = wb["So Thue NTNN Cuoi"]
+            self.assertEqual(ws_c.cell(2, 17).value, 4_750_000)
+            self.assertEqual(ws_c.max_row, 4)  # row2 data, row3 sum 2021, row4 grand total
+
 
 if __name__ == "__main__":
     unittest.main()

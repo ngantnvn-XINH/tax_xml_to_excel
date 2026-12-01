@@ -126,7 +126,7 @@ def detect_ntnn_schema(
 
     is_03_meta = (
         any(k in meta_txt for k in ("03/ntnn", "03-ntnn", "03_ntnn", "phương pháp khấu trừ, nộp thuế tndn theo tỷ lệ"))
-        or ma_clean in ("71", "402", "846", "03/NTNN")
+        or ma_clean in ("71", "73", "402", "840", "846", "03/NTNN")
     )
     has_gtgt_node = any(t in all_tags for t in ("thuegtgt", "dthutinhthuegtgt", "doanhthutinhthuegtgt", "thuegtgtpnop"))
     has_ct11_to_14 = any(
@@ -139,10 +139,11 @@ def detect_ntnn_schema(
     # 1. Nhận diện chính xác Mẫu 03/NTNN (TUYỆT ĐỐI không gộp nhầm sang 01/NTNN làm TNDN bị nhảy sang cột GTGT!)
     if is_03_meta:
         if (
-            ct4_is_date
-            or ct6_is_date
+            "80/2021" in meta_txt
             or ma_clean in ("840", "846")
-            or any(t in all_tags for t in ("ct1a", "ct_1a", "tongct6", "tongct8", "tongct11", "tong_ct5", "tong_ct10"))
+            or any(t in all_tags for t in ("ct1a", "ct_1a", "ct11", "ct_11", "tongct11", "tong_ct11", "tong_ct5", "tong_ct10"))
+            or ct4_is_date
+            or ct6_is_date
         ):
             return "M03_TT80"
         return "M03_TT156"
@@ -483,12 +484,12 @@ def extract_ntnn_totals_from_xml_root(
     }
 
     if schema == "M03_TT156":
-        tot_dt_chua = {"tong_ct4", "tongct4", "tong_ct04", "ct4_tong", "tongsotienthanhtoan"}
+        tot_dt_chua = {"tongct4", "tong_ct4", "tong_ct04", "ct4_tong", "tongsotienthanhtoan"}
         tot_dt_g: Set[str] = set()
         tot_th_g: Set[str] = set()
-        tot_dt_t = {"tong_ct6", "tongct6", "tong_ct06", "ct6_tong", "tongdoanhthutndn", "tongdthutinhthuetndn"}
-        tot_th_t = {"tong_ct9", "tongct9", "tong_ct09", "ct9_tong", "tongthuetndn", "tongthuetndnpnop"}
-        tot_all = {"tong_ct9", "tongct9", "tong_ct09", "ct9_tong", "tongthuepnop", "tongthuephainop"}
+        tot_dt_t = {"tongct6", "tong_ct6", "tong_ct06", "ct6_tong", "tongdoanhthutndn", "tongdthutinhthuetndn"}
+        tot_th_t = {"tongct9", "tong_ct9", "tong_ct09", "ct9_tong", "tongthuetndn", "tongthuetndnpnop"}
+        tot_all = {"tongct9", "tong_ct9", "tong_ct09", "ct9_tong", "tongthuepnop", "tongthuephainop"}
     elif schema == "M03_TT80":
         tot_dt_chua = {"tongct6", "tong_ct6", "tong_ct06", "ct6_tong", "tong_ct5", "tongct5", "tong_ct05", "ct5_tong", "tongsotienthanhtoan"}
         tot_dt_g = set()
@@ -1193,6 +1194,140 @@ def _write_ntnn_03_verbatim_sheet(
             c.border = b_thin
 
 
+def is_04_ntnn_declaration(d: TaxDeclaration) -> bool:
+    """Nhận diện Tờ khai Quyết toán thuế nhà thầu nước ngoài Mẫu 04/NTNN (maTKhai 922 / 847 / 74)."""
+    ma = (d.ma_tkhai or "").strip().upper()
+    ten = (d.ten_tkhai or "").lower()
+    return ma in ("922", "847", "04/NTNN") or "04/ntnn" in ten or "04-ntnn" in ten or "quyết toán thuế nhà thầu" in ten
+
+
+def write_04_ntnn_sheet(
+    wb: openpyxl.Workbook,
+    declarations_04: List[TaxDeclaration],
+    existing_sheets: Set[str],
+    sheet_name: str = "To_Khai_04_NTNN",
+) -> None:
+    """
+    Xuất NGUYÊN BẢN 100% Tờ khai Quyết toán thuế nhà thầu nước ngoài Mẫu 04/NTNN (TT80 maTKhai=922):
+    Giữ nguyên toàn bộ chỉ tiêu (Giá trị hợp đồng, Doanh thu chưa gồm GTGT, Doanh thu NT phụ,
+    Doanh thu tính thuế, Số thuế TNDN phải nộp, Số thuế đã nộp, Số thuế còn phải nộp, Số thuế nộp thừa)
+    với đủ 3 cột: Số đã kê khai | Số quyết toán | Chênh lệch.
+    """
+    if not declarations_04:
+        return
+    if sheet_name in wb.sheetnames:
+        del wb[sheet_name]
+    existing_sheets.add(sheet_name)
+    ws = wb.create_sheet(title=sheet_name)
+
+    f_hdr = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
+    fill_hdr = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    fill_sec = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    f_reg = Font(name="Calibri", size=9)
+    f_bold = Font(name="Calibri", size=9, bold=True)
+    thin = Side(style="thin", color="000000")
+    b_thin = Border(left=thin, right=thin, top=thin, bottom=thin)
+    al_c = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    al_l = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    al_r = Alignment(horizontal="right", vertical="center")
+
+    headers = [
+        "STT", "Tên file XML", "MST NNT", "Tên NNT", "Kỳ kê khai", "Loại TK", "Lần BS", "Ngày lập",
+        "Số hợp đồng", "Ngày hợp đồng", "Chỉ tiêu trên 04/NTNN",
+        "Số đã kê khai", "Số quyết toán", "Chênh lệch", "Ghi chú",
+    ]
+    ws.row_dimensions[1].height = 28
+    for ci, h in enumerate(headers, start=1):
+        c = ws.cell(1, ci, h)
+        c.font = f_hdr
+        c.fill = fill_hdr
+        c.alignment = al_c
+        c.border = b_thin
+
+    item_defs = [
+        ("GiaTriHDong", "Giá trị hợp đồng"),
+        ("DThuChuaGomGTGT", "Doanh thu chưa bao gồm thuế GTGT"),
+        ("DThuNTPhu", "Doanh thu trừ cho nhà thầu phụ (nếu có)"),
+        ("DThuTinhThue", "Doanh thu tính thuế TNDN"),
+        ("SoThueTNDNPNop", "Số thuế TNDN phải nộp"),
+        ("SoThueDaNop", "Số thuế đã nộp"),
+        ("SoThueConPNop", "Số thuế còn phải nộp"),
+        ("SoThueNopThua", "Số thuế nộp thừa"),
+    ]
+
+    cur_r = 2
+    stt = 0
+    for d in sorted(declarations_04, key=_sort_key_ntnn):
+        if not d.file_path or not d.file_path.lower().endswith(".xml"):
+            continue
+        try:
+            root = ET.parse(d.file_path).getroot()
+        except Exception:
+            continue
+        scan_root = _get_main_declaration_root(root)
+        so_hd = ""
+        ngay_hd = ""
+        sec_vals: Dict[str, Tuple[float, float, float, str]] = {}
+        for el in _iter_non_khbs(scan_root):
+            tag = _strip_ns(el.tag)
+            if tag == "CT09":
+                for ch in el:
+                    ct = _strip_ns(ch.tag).lower()
+                    if ct == "sohopdong":
+                        so_hd = (ch.text or "").strip()
+                    elif ct == "ngayhopdong":
+                        ngay_hd = (ch.text or "").strip()
+            for sec_tag, _ in item_defs:
+                if tag == sec_tag:
+                    kk = qt = cl = 0.0
+                    gc = ""
+                    for ch in el:
+                        ct = _strip_ns(ch.tag).lower()
+                        if ct == "kekhai":
+                            kk = _to_float(ch.text)
+                        elif ct == "quyettoan":
+                            qt = _to_float(ch.text)
+                        elif ct == "chenhlech":
+                            cl = _to_float(ch.text)
+                        elif ct == "ghichu":
+                            gc = (ch.text or "").strip()
+                    sec_vals[sec_tag] = (kk, qt, cl, gc)
+
+        lan_int = int(d.so_lan) if str(d.so_lan or "").isdigit() else 0
+        loai_txt = "Bổ sung" if lan_int > 0 else "Chính thức"
+        for sec_tag, lbl in item_defs:
+            stt += 1
+            kk, qt, cl, gc = sec_vals.get(sec_tag, (0.0, 0.0, 0.0, ""))
+            vals = [
+                stt, d.file_name, d.mst, d.ten_nnt, d.ky_kkhai, loai_txt, lan_int, d.ngay_lap,
+                so_hd, ngay_hd, lbl, round(kk), round(qt), round(cl), gc,
+            ]
+            for ci, v in enumerate(vals, start=1):
+                c = ws.cell(cur_r, ci, v)
+                c.font = f_bold if sec_tag in ("SoThueTNDNPNop", "SoThueConPNop") else f_reg
+                c.border = b_thin
+                if sec_tag == "SoThueTNDNPNop":
+                    c.fill = fill_sec
+                if ci in (3, 9):
+                    c.number_format = "@"
+                    c.alignment = al_l
+                elif ci == 8:
+                    c.number_format = "dd/mm/yyyy"
+                    c.alignment = al_c
+                elif ci in (1, 5, 6, 7, 10):
+                    c.alignment = al_c
+                elif ci in (12, 13, 14):
+                    c.number_format = "#,##0"
+                    c.alignment = al_r
+                else:
+                    c.alignment = al_l
+            cur_r += 1
+
+    for ci, w in enumerate([6, 26, 14, 26, 10, 11, 7, 12, 22, 13, 34, 17, 17, 17, 26], start=1):
+        ws.column_dimensions[get_column_letter(ci)].width = w
+    ws.freeze_panes = "E2"
+
+
 def write_ntnn_timeline_sheet(
     wb: openpyxl.Workbook,
     declarations: List[TaxDeclaration],
@@ -1208,8 +1343,15 @@ def write_ntnn_timeline_sheet(
     if not declarations:
         return
 
-    dup_notes = find_ntnn_duplicates(declarations)
-    sorted_decls = sorted(declarations, key=_sort_key_ntnn)
+    decls_04 = [d for d in declarations if is_04_ntnn_declaration(d)]
+    decls_main = [d for d in declarations if not is_04_ntnn_declaration(d)]
+    if decls_04:
+        write_04_ntnn_sheet(wb, decls_04, existing_sheets, sheet_name="To_Khai_04_NTNN")
+    if not decls_main:
+        return
+
+    dup_notes = find_ntnn_duplicates(decls_main)
+    sorted_decls = sorted(decls_main, key=_sort_key_ntnn)
 
     decls_03: List[TaxDeclaration] = []
     decls_01: List[TaxDeclaration] = []
@@ -1410,7 +1552,8 @@ def write_ntnn_cuoi_sheet(
     và có dòng 'Tổng cộng năm YYYY' (=SUM(...)) ngay bên dưới mỗi năm.
     Trả về dict {year: row_index_of_year_total}.
     """
-    if not declarations:
+    decls_main = [d for d in declarations if not is_04_ntnn_declaration(d)]
+    if not decls_main:
         return {}
     if sheet_name in wb.sheetnames:
         del wb[sheet_name]
@@ -1418,7 +1561,7 @@ def write_ntnn_cuoi_sheet(
     ws = wb.create_sheet(title=sheet_name)
     _style_ntnn_header(ws)
 
-    latest = filter_latest_ntnn_declarations(declarations)
+    latest = filter_latest_ntnn_declarations(decls_main)
 
     default_start_month = 1
     if fiscal_ranges:
