@@ -161,21 +161,33 @@ def detect_ntnn_schema(
     return "M13_FLAT"
 
 
+def _norm_ct_alias(tag_l: str) -> str:
+    """Chuẩn hóa biến thể thẻ chỉ tiêu (ct07, ct_7, ct_07 -> ct7; ct01a, ct_1a -> ct1a)."""
+    m = re.fullmatch(r"ct_?0*(\d+[a-z]?)", tag_l)
+    return f"ct{m.group(1)}" if m else tag_l
+
+
 def _flatten_row_leaves(row_el: ET.Element) -> Dict[str, str]:
     """Làm phẳng toàn bộ thẻ lá con cháu trong 1 dòng <ThueNTNN>, đồng thời lưu khóa 'parent.child' để tránh đè thẻ trùng tên giữa <ThueGTGT>/<ThueTNDN>/<HopDong>."""
     cmap: Dict[str, str] = {}
 
     def _walk(node: ET.Element, parent_tag: str = "") -> None:
         t = _strip_ns(node.tag).lower()
+        t_norm = _norm_ct_alias(t)
         if len(node) == 0:
             if node.text and node.text.strip():
                 val = node.text.strip()
                 if t not in cmap:
                     cmap[t] = val
+                if t_norm not in cmap:
+                    cmap[t_norm] = val
                 if parent_tag:
                     pk = f"{parent_tag}.{t}"
                     if pk not in cmap:
                         cmap[pk] = val
+                    pk_norm = f"{parent_tag}.{t_norm}"
+                    if pk_norm not in cmap:
+                        cmap[pk_norm] = val
         else:
             for ch in node:
                 _walk(ch, t)
@@ -213,25 +225,41 @@ def extract_ntnn_contract_rows_from_xml_root(
 
     # 1. Tìm đúng các node dòng hợp đồng (ưu tiên <ThueNTNN> trong <BKThueNTNN>, hoặc <CTietTKhaiChinh>)
     candidate_row_els: List[ET.Element] = []
+    _known_row_tags = (
+        "thuentnn", "ctiettkhaichinh", "ctietthuentnn", "chitietthuentnn",
+        "ctietntnn", "chitietntnn", "chitiet", "ctiet", "row", "dong",
+    )
     for el in _iter_non_khbs(scan_root):
         t = _strip_ns(el.tag).lower()
-        if t in ("thuentnn", "ctiettkhaichinh", "chitiet", "row", "dong"):
+        if t in _known_row_tags:
             candidate_row_els.append(el)
 
-    # Nếu XML dùng tên node lặp khác -> tự dò các node chứa đồng thời thẻ ct* (không chứa tong_ct* và không phải node con ThueGTGT/ThueTNDN)
+    # Nếu XML dùng tên node lặp khác -> tự dò các node chứa thẻ chỉ tiêu ct* / ngữ nghĩa (kể cả lồng trong <ThueGTGT>/<ThueTNDN>/<HopDong>)
     if not candidate_row_els:
+        _skip_container_tags = {"ctieutkhaichinh", "bkthuentnn", "bkethuentnn", "bangke", "thuegtgt", "thuetndn", "hopdong"}
+        _row_marker_tags = {
+            "ct1", "ct1a", "ct1b", "ct2", "ct3", "ct4", "ct5", "ct6",
+            "ct7", "ct8", "ct9", "ct10", "ct11", "ct12", "ct13", "ct14",
+            "tennhathau", "tenntnn", "mstnhathau", "mstntnn", "sohopdong",
+            "sotienthanhtoankynay", "sotienthanhtoan", "doanhthuchuagomgtgt",
+            "dthutinhthuegtgt", "dthutinhthuetndn", "thuegtgtpnop", "thuetndnpnop",
+        }
         for el in _iter_non_khbs(scan_root):
             t = _strip_ns(el.tag).lower()
-            if t in ("ctieutkhaichinh", "bkthuentnn", "thuegtgt", "thuetndn"):
+            if t in _skip_container_tags or len(el) == 0:
                 continue
-            children = list(el)
-            if not children:
+            cmap_sub = _flatten_row_leaves(el)
+            if any(k.startswith("tong_") or k.endswith("_tong") for k in cmap_sub):
                 continue
-            cmap_direct = {_strip_ns(ch.tag).lower() for ch in children if len(ch) == 0}
-            if any(k.startswith("tong_") or k.endswith("_tong") for k in cmap_direct):
-                continue
-            if any(k in cmap_direct for k in ("ct1", "ct4", "ct6", "ct7", "ct9", "ct10", "ct12", "ct13", "ct14", "dthutinhthuegtgt", "dthutinhthuetndn")):
+            if any(k in cmap_sub for k in _row_marker_tags):
                 candidate_row_els.append(el)
+
+    # Nếu XML không bọc dòng lặp riêng mà đặt thẳng các thẻ ct1a..ct14 / ct1..ct13 ngay dưới <CTieuTKhaiChinh>
+    if not candidate_row_els and scan_root is not None:
+        cmap_root = _flatten_row_leaves(scan_root)
+        cmap_no_tot = {k: v for k, v in cmap_root.items() if not (k.startswith("tong_") or k.endswith("_tong"))}
+        if any(k in cmap_no_tot for k in ("ct1", "ct1a", "ct4", "ct5", "ct6", "ct7", "ct9", "ct10", "ct13", "ct14", "dthutinhthuegtgt", "dthutinhthuetndn")):
+            candidate_row_els.append(scan_root)
 
     sem_fin_keys = {
         "doanhthuchuagomgtgt", "dthuchuagtgt", "dthuchuabaogomthuegtgt",
@@ -247,7 +275,9 @@ def extract_ntnn_contract_rows_from_xml_root(
         cmap = _flatten_row_leaves(row_el)
         if not cmap:
             continue
-        if any(k.startswith("tong_") or k.endswith("_tong") for k in cmap.keys()):
+        if row_el is scan_root:
+            cmap = {k: v for k, v in cmap.items() if not (k.startswith("tong_") or k.endswith("_tong"))}
+        elif any(k.startswith("tong_") or k.endswith("_tong") for k in cmap.keys()):
             continue
 
         is_sem = any(k in cmap for k in sem_fin_keys)
@@ -263,18 +293,27 @@ def extract_ntnn_contract_rows_from_xml_root(
                 ngay_hd = ""
             dt_chua = _pick_num(cmap, ("sotienthanhtoankynay", "sotienthanhtoan", "doanhthuchuagomgtgt", "dthuchuagtgt", "dthuchuabaogomthuegtgt", "doanhthuchuabaogomthuegtgt", "dthu_chua_gtgt", "ct5" if schema in ("M14_SHIFTED", "M03_TT80") else "ct4", "ct05" if schema in ("M14_SHIFTED", "M03_TT80") else "ct04"))
             ngay_tt = _pick_str(cmap, ("ngaythanhtoan", "ngaytt", "ngay_tt", "ct6" if schema in ("M14_SHIFTED", "M03_TT80") else "ct5", "ct06" if schema in ("M14_SHIFTED", "M03_TT80") else "ct05"))
-            dt_g = 0.0 if schema in ("M03_TT156", "M03_TT80") else _pick_num(cmap, ("dthutinhthuegtgt", "doanhthutinhthuegtgt", "doanhthugtgt", "thuegtgt.doanhthutinhthue", "thuegtgt.dthutinhthue"))
-            tl_g = 0.0 if schema in ("M03_TT156", "M03_TT80") else _pick_num(cmap, ("tylegtgt", "tyletinhthuegtgt", "thuesuatgtgt", "thuegtgt.tyle"))
-            th_g = 0.0 if schema in ("M03_TT156", "M03_TT80") else _pick_num(cmap, ("thuegtgtpnop", "thuegtgtphainop", "sothuegtgt", "thuegtgt", "thuegtgt.sothuepnop"))
-            dt_t = _pick_num(cmap, ("dthutinhthuetndn", "doanhthutinhthuetndn", "doanhthutndn", "thuetndn.doanhthutinhthue", "thuetndn.dthutinhthue", "doanhthutinhthue", "dthutinhthue"))
-            tl_t = _pick_num(cmap, ("tyletndn", "tylethuetndn", "tyletinhthuetndn", "thuesuattndn", "thuetndn.tyle"))
-            mg_t = _pick_num(cmap, ("thuemiengiam", "sothuemiengiam", "sothueduocmiengiam", "sothueduocmiengiamtheohiepdinh", "miengiam", "thuetndn.miengiam"))
-            th_t = _pick_num(cmap, ("thuetndnpnop", "thuetndnphainop", "sothuetndn", "thuetndn", "thuetndn.sothuepnop"))
-            tot = _pick_num(cmap, ("tongthuepnop", "tongthuephainop", "tongsothuepnop", "tongthue"))
+
+            # Hỗ trợ fallback về thẻ ct* đúng theo schema khi XML trộn thẻ ngữ nghĩa + thẻ ct*!
             if schema in ("M03_TT156", "M03_TT80"):
+                dt_g, tl_g, th_g = 0.0, 0.0, 0.0
+                dt_t = _pick_num(cmap, ("dthutinhthuetndn", "doanhthutinhthuetndn", "doanhthutndn", "thuetndn.doanhthutinhthue", "thuetndn.dthutinhthue", "doanhthutinhthue", "dthutinhthue", "ct7" if schema == "M03_TT80" else "ct6"))
+                tl_t = _pick_num(cmap, ("tyletndn", "tylethuetndn", "tyletinhthuetndn", "thuesuattndn", "thuetndn.tyle", "ct8" if schema == "M03_TT80" else "ct7"))
+                mg_t = _pick_num(cmap, ("thuemiengiam", "sothuemiengiam", "sothueduocmiengiam", "sothueduocmiengiamtheohiepdinh", "miengiam", "thuetndn.miengiam", "ct9" if schema == "M03_TT80" else "ct8"))
+                th_t = _pick_num(cmap, ("thuetndnpnop", "thuetndnphainop", "sothuetndn", "thuetndn", "thuetndn.sothuepnop", "ct10" if schema == "M03_TT80" else "ct9"))
+                tot = _pick_num(cmap, ("tongthuepnop", "tongthuephainop", "tongsothuepnop", "tongthue")) or th_t
                 row_schema = schema
             else:
-                row_schema = "M14_SHIFTED" if (schema == "M14_SHIFTED" or ten_nganh_nghe or ngay_hd) else "Semantic"
+                is_shifted = schema == "M14_SHIFTED" or bool(ten_nganh_nghe) or bool(ngay_hd)
+                dt_g = _pick_num(cmap, ("dthutinhthuegtgt", "doanhthutinhthuegtgt", "doanhthugtgt", "thuegtgt.doanhthutinhthue", "thuegtgt.dthutinhthue", "ct7" if is_shifted else "ct6"))
+                tl_g = _pick_num(cmap, ("tylegtgt", "tyletinhthuegtgt", "thuesuatgtgt", "thuegtgt.tyle", "ct8" if is_shifted else "ct7"))
+                th_g = _pick_num(cmap, ("thuegtgtpnop", "thuegtgtphainop", "sothuegtgt", "thuegtgt", "thuegtgt.sothuepnop", "ct9" if (is_shifted or schema == "TCT_NESTED") else "ct8"))
+                dt_t = _pick_num(cmap, ("dthutinhthuetndn", "doanhthutinhthuetndn", "doanhthutndn", "thuetndn.doanhthutinhthue", "thuetndn.dthutinhthue", "ct10" if (is_shifted or schema == "TCT_NESTED") else "ct9"))
+                tl_t = _pick_num(cmap, ("tyletndn", "tylethuetndn", "tyletinhthuetndn", "thuesuattndn", "thuetndn.tyle", "ct11" if (is_shifted or schema == "TCT_NESTED") else "ct10"))
+                mg_t = _pick_num(cmap, ("thuemiengiam", "sothuemiengiam", "sothueduocmiengiam", "sothueduocmiengiamtheohiepdinh", "miengiam", "thuetndn.miengiam", "ct12" if (is_shifted or schema == "TCT_NESTED") else "ct11"))
+                th_t = _pick_num(cmap, ("thuetndnpnop", "thuetndnphainop", "sothuetndn", "thuetndn", "thuetndn.sothuepnop", "ct13" if (is_shifted or schema == "TCT_NESTED") else "ct12"))
+                tot = _pick_num(cmap, ("tongthuepnop", "tongthuephainop", "tongsothuepnop", "tongthue", "ct14" if (is_shifted or schema == "TCT_NESTED") else "ct13"))
+                row_schema = "M14_SHIFTED" if is_shifted else "Semantic"
         elif schema == "M03_TT156":
             # Chuẩn NGUYÊN BẢN 100% Mẫu 03/NTNN (9 cột (1)..(9=6x7-8)):
             # (1) Nội dung công việc, (2) Mã số thuế, (3) Hợp đồng số..ngày... tháng...,

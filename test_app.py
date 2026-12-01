@@ -2480,6 +2480,69 @@ class TestTaxXmlToExcel(unittest.TestCase):
             self.assertEqual(ws_th.cell(4, 16).value, 2_000_000)
             self.assertEqual(ws_th.cell(4, 17).value, 8_000_000)
 
+    def test_v19_ntnn_2025_mixed_semantic_and_custom_wrapper_tags(self) -> None:
+        """
+        Khóa cứng chống lỗi trống số liệu trên tờ khai NTNN năm 2025 (TT80):
+        1. Wrapper tên lạ (<CTietThueNTNN>) hoặc thẻ chỉ tiêu có dấu gạch dưới/số 0 (<ct_07>..<ct_14>).
+        2. Trộn thẻ ngữ nghĩa (<doanhThuChuaGomGTGT>) với thẻ <ct7>..<ct14> -> KHÔNG được làm trống số liệu!
+        3. Dữ liệu đặt thẳng dưới <CTieuTKhaiChinh> không có wrapper lặp -> vẫn đọc đủ 100%.
+        """
+        from excel_exporter import export_to_excel
+        from tax_parser import parse_tax_xml
+
+        xml_2025_mixed = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu>
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue>
+        <maTKhai>844</maTKhai>
+        <tenTKhai>Tờ khai thuế nhà thầu nước ngoài (01/NTNN)</tenTKhai>
+        <soLan>0</soLan><ngayLapTKhai>2025-05-12</ngayLapTKhai>
+        <KyKKhaiThue><kieuKy>D</kieuKy><kyKKhai>05/05/2025</kyKKhai>
+          <kyKKhaiTuNgay>2025-05-05</kyKKhaiTuNgay><kyKKhaiDenNgay>2025-05-05</kyKKhaiDenNgay>
+        </KyKKhaiThue>
+      </TKhaiThue>
+      <NNT><mst>0100000099</mst><tenNNT>CTY TEST 2025</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh>
+      <BKThueNTNN>
+        <CTietThueNTNN id="1">
+          <ct_01a>Cloud Vendor Singapore</ct_01a>
+          <ct_01b>Dịch vụ phần mềm</ct_01b>
+          <ct_02></ct_02>
+          <ct_03>HD-2025-01</ct_03>
+          <ct_04>2025-05-01</ct_04>
+          <doanhThuChuaGomGTGT>100000000</doanhThuChuaGomGTGT>
+          <ct_06>2025-05-05</ct_06>
+          <ThueGTGT><ct_07>105263158</ct_07><ct_08>5</ct_08><ct_09>5263158</ct_09></ThueGTGT>
+          <ThueTNDN><ct_10>105263158</ct_10><ct_11>5</ct_11><ct_12>0</ct_12><ct_13>5263158</ct_13></ThueTNDN>
+          <ct_14>10526316</ct_14>
+        </CTietThueNTNN>
+      </BKThueNTNN>
+    </CTieuTKhaiChinh>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = os.path.join(tmpdir, "ntnn_2025_mixed.xml")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(xml_2025_mixed)
+            d = parse_tax_xml(p)
+            self.assertEqual(d.year, 2025)
+            self.assertEqual(round(d.indicators["_ntnn_dt_chua_gtgt"]), 100_000_000)
+            self.assertEqual(round(d.indicators["_ntnn_thue_gtgt"]), 5_263_158)
+            self.assertEqual(round(d.indicators["_ntnn_thue_tndn"]), 5_263_158)
+            self.assertEqual(round(d.indicators["_ntnn_tong_thue"]), 10_526_316)
+
+            out_x = os.path.join(tmpdir, "out_2025.xlsx")
+            export_to_excel([d], out_x)
+            wb = openpyxl.load_workbook(out_x, data_only=False)
+            ws_c = wb["So Thue NTNN Cuoi"]
+            self.assertEqual(ws_c.cell(2, 13).value, 100_000_000)
+            self.assertEqual(ws_c.cell(2, 15).value, 5_263_158)
+            self.assertEqual(ws_c.cell(2, 17).value, 5_263_158)
+            self.assertEqual(ws_c.cell(2, 18).value, 10_526_316)
+
 
 if __name__ == "__main__":
     unittest.main()
