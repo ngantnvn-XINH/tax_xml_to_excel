@@ -2699,6 +2699,79 @@ class TestTaxXmlToExcel(unittest.TestCase):
             self.assertEqual(ws_c.cell(2, 17).value, 4_750_000)
             self.assertEqual(ws_c.max_row, 4)  # row2 data, row3 sum 2021, row4 grand total
 
+    def test_v23_tndn_tt151_labels_d_to_i_and_yearly_refs(self) -> None:
+        """Khóa cứng nhãn TT151/2014 cho các chỉ tiêu D..I của 03/TNDN và tham chiếu BĐS/khác (D2/D3) trên sheet năm."""
+        xml_tt151 = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu xmlns="http://kekhaithue.gdt.gov.vn/TKhaiThue">
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>03</maTKhai><tenTKhai>Tờ khai quyết toán thuế TNDN</tenTKhai>
+        <KyKKhaiThue><kyKKhai>2019</kyKKhai><kyKKhaiTuNgay>01/01/2019</kyKKhaiTuNgay><kyKKhaiDenNgay>31/12/2019</kyKKhaiDenNgay></KyKKhaiThue>
+        <ngayLapTKhai>2020-03-30</ngayLapTKhai><soLan>0</soLan>
+      </TKhaiThue>
+      <NNT><mst>0300000999</mst><tenNNT>CTY GIA LAP TT151</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh>
+      <ctA1>500000000</ctA1>
+      <ctB12>500000000</ctB12>
+      <ctB13>500000000</ctB13>
+      <ctC1>500000000</ctC1>
+      <ctC4>500000000</ctC4>
+      <ctC6>500000000</ctC6>
+      <ctC8>500000000</ctC8>
+      <ctC10>100000000</ctC10>
+      <ctC16>100000000</ctC16>
+      <ctD>110000000</ctD>
+      <ctD1>100000000</ctD1>
+      <ctD2>8000000</ctD2>
+      <ctD3>2000000</ctD3>
+      <ctE>90000000</ctE>
+      <ctE1>85000000</ctE1>
+      <ctE2>5000000</ctE2>
+      <ctE3>0</ctE3>
+      <ctG>20000000</ctG>
+      <ctG1>15000000</ctG1>
+      <ctG2>3000000</ctG2>
+      <ctG3>2000000</ctG3>
+      <ctH>22000000</ctH>
+      <ctI>-2000000</ctI>
+    </CTieuTKhaiChinh>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = os.path.join(tmpdir, "tndn_2019.xml")
+            out_x = os.path.join(tmpdir, "out_2019.xlsx")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(xml_tt151)
+            d = parse_tax_xml(p)
+            export_to_excel([d], out_x)
+            wb = openpyxl.load_workbook(out_x, data_only=False)
+            ws_kk = wb["KKTNDN"]
+
+            rows_by_code = {
+                ws_kk.cell(r, 4).value: (ws_kk.cell(r, 3).value, ws_kk.cell(r, 5).value, r)
+                for r in range(4, ws_kk.max_row + 1)
+                if ws_kk.cell(r, 4).value
+            }
+            self.assertIn("Tổng số thuế TNDN phải nộp", rows_by_code["D"][0])
+            self.assertEqual(rows_by_code["D"][1], 110_000_000)
+            self.assertIn("sản xuất kinh doanh (D1 = C16)", rows_by_code["D1"][0])
+            self.assertEqual(rows_by_code["D1"][1], 100_000_000)
+            self.assertIn("Số thuế TNDN đã tạm nộp trong năm", rows_by_code["E"][0])
+            self.assertEqual(rows_by_code["E"][1], 90_000_000)
+            self.assertIn("Tổng số thuế TNDN còn phải nộp", rows_by_code["G"][0])
+            self.assertEqual(rows_by_code["G"][1], 20_000_000)
+            self.assertIn("20% số thuế TNDN phải nộp", rows_by_code["H"][0])
+            self.assertEqual(rows_by_code["H"][1], 22_000_000)
+            self.assertIn("với 20% số thuế TNDN phải nộp", rows_by_code["I"][0])
+            self.assertEqual(rows_by_code["I"][1], -2_000_000)
+
+            ws_yr = wb["2019"]
+            d2_row = rows_by_code["D2"][2]
+            d3_row = rows_by_code["D3"][2]
+            self.assertEqual(ws_yr["C78"].value, f"='KKTNDN'!E{d2_row}")
+            self.assertEqual(ws_yr["C79"].value, f"='KKTNDN'!E{d3_row}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2944,8 +2944,8 @@ def write_yearly_verification_sheets(
             75: (10, "Số thuế TNDN đã nộp ở nước ngoài được trừ trong kỳ tính thuế", kktndn_ref(("C15",), ("C16",)), "=C75", "=D75-C75"),
             76: ("D", "Thuế TNDN phải nộp trong kỳ", "=SUM(C77:C79)", "=SUM(D77:D79)", "=D76-C76"),
             77: (1, "Thuế TNDN từ hoạt động SXKD ", "=C72-C73-C74-C75", "=D72-D73-D74-D75", "=D77-C77"),
-            78: (2, "Thuế TNDN phải nộp từ hoạt động chuyển nhượng BĐS (nếu có)", kktndn_ref(("E2",)), "=C78", "=D78-C78"),
-            79: (3, "Thuế TNDN phải nộp khác (nếu có)", kktndn_ref(("E3",), ("E5",)), "=C79", "=D79-C79"),
+            78: (2, "Thuế TNDN phải nộp từ hoạt động chuyển nhượng BĐS (nếu có)", kktndn_ref(("D2",), ("E2",)), "=C78", "=D78-C78"),
+            79: (3, "Thuế TNDN phải nộp khác (nếu có)", kktndn_ref(("D3",), ("E5",)), "=C79", "=D79-C79"),
             80: (None, None, None, None, None),
             # BẢNG 3: THUẾ TNCN (Dòng 81..90)
             81: ("STT", "Chỉ tiêu", "Số báo cáo của người nộp thuế", "Số kiểm tra", "Chênh lệch"),
