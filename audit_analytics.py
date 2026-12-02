@@ -717,6 +717,104 @@ def write_sheet_phan_tich_rui_ro(
         c.fill = fill_tot
         c.border = b_thin
 
+    # BẢNG 3: CÁC CHỈ SỐ CẢNH BÁO RỦI RO CHÉO (TÍCH HỢP TỪ PTRR THUẾ - GIỮ NGUYÊN BẢNG 1 & 2)
+    def _bctc_sum_ref(yr: int, codes: Tuple[str, ...]) -> Any:
+        if bctc_sheet and yr in bctc_coords:
+            col_c, _, cmap = bctc_coords[yr]
+            parts = [f"'{bctc_sheet}'!{col_c}{cmap[cd]}" for cd in codes if cd in cmap]
+            if parts:
+                return "=" + "+".join(parts)
+        return 0
+
+    r_sec3 = r2_tot + 2
+    ws.cell(
+        r_sec3,
+        1,
+        "3. CÁC CHỈ SỐ CẢNH BÁO RỦI RO CHÉO (KCT, BCTC [152] vs [43], VAY > 25% VCSH, TIỀN TỒN & LÃI VAY, TRẢ TRƯỚC)",
+    ).font = f_sec
+    r_h3 = r_sec3 + 1
+    hdr3 = [
+        "STT",
+        "Năm",
+        "Tiền & TĐT\n[110] BCTC",
+        "Người mua trả trước\n[312+332] BCTC",
+        "DT chưa thực hiện\n[318+336] BCTC",
+        "Quỹ KT phúc lợi\n[322] BCTC",
+        "LN chưa phân phối\n[421] BCTC",
+        "Thuế GTGT KT\n[152] BCTC",
+        "GTGT chuyển kỳ sau\n[43] Tờ khai",
+        "Lệch [152] vs [43]",
+        "Cảnh báo Không PB\nVAT KCT ([26]>0)",
+        "Cảnh báo Vay > 25% VCSH\n(NĐ 132/2020)",
+        "Cảnh báo Tiền tồn lớn\ncó Chi phí lãi vay",
+    ]
+    ws.row_dimensions[r_h3].height = 32
+    for ci, h in enumerate(hdr3, start=1):
+        c = ws.cell(r_h3, ci, h)
+        c.font = f_hdr
+        c.fill = fill_hdr
+        c.alignment = al_c
+        c.border = b_thin
+
+    r3_start = r_h3 + 1
+    for idx, yr in enumerate(years, start=1):
+        r = r3_start + idx - 1
+        r_b1 = r_start + idx - 1
+        r_b2 = r2_start + idx - 1
+        yr_s = str(yr)
+        has_yr_sheet = yr_s in wb.sheetnames
+
+        ws.cell(r, 1, idx).alignment = al_c
+        ws.cell(r, 2, yr).alignment = al_c
+        ws.cell(r, 3, _bctc_ref(yr, "110", ("111",)))
+        ws.cell(r, 4, _bctc_sum_ref(yr, ("312", "332")))
+        ws.cell(r, 5, _bctc_sum_ref(yr, ("318", "336")))
+        ws.cell(r, 6, _bctc_ref(yr, "322"))
+        ws.cell(r, 7, _bctc_ref(yr, "421"))
+        ws.cell(r, 8, _bctc_ref(yr, "152", ("150",)))
+        ws.cell(r, 9, f"='{yr_s}'!C24" if has_yr_sheet else 0)
+        ws.cell(r, 10, f"=H{r}-I{r}")
+        ws.cell(
+            r,
+            11,
+            f'=IF(AND(\'{yr_s}\'!C5>0,\'{yr_s}\'!C18=\'{yr_s}\'!C17),"CẦN RÀ SOÁT KCT","OK")'
+            if has_yr_sheet
+            else "OK",
+        )
+        ws.cell(
+            r,
+            12,
+            f'=IF(AND(K{r_b2}>0,F{r_b2}>0.25*K{r_b2}),"VAY > 25% VCSH (GDLK)","OK")',
+        )
+        ws.cell(
+            r,
+            13,
+            f'=IF(AND(C{r}>0,H{r_b1}>0,C{r}>F{r_b2}*0.3),"TIỀN TỒN LỚN CÓ LÃI VAY","OK")',
+        )
+
+        for ci in range(1, 14):
+            c = ws.cell(r, ci)
+            c.font = f_reg
+            c.border = b_thin
+            if 3 <= ci <= 10:
+                c.number_format = "#,##0"
+                c.alignment = al_r
+            elif ci >= 11:
+                c.alignment = al_c
+
+    r3_tot = r3_start + len(years)
+    ws.cell(r3_tot, 2, "TỔNG CỘNG").alignment = al_c
+    for ci in range(3, 11):
+        col_l = get_column_letter(ci)
+        c = ws.cell(r3_tot, ci, f"=SUM({col_l}{r3_start}:{col_l}{r3_tot - 1})")
+        c.number_format = "#,##0"
+        c.alignment = al_r
+    for ci in range(1, 14):
+        c = ws.cell(r3_tot, ci)
+        c.font = f_bold
+        c.fill = fill_tot
+        c.border = b_thin
+
     ws.freeze_panes = "C5"
     return ws
 

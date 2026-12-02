@@ -2772,6 +2772,65 @@ class TestTaxXmlToExcel(unittest.TestCase):
             self.assertEqual(ws_yr["C78"].value, f"='KKTNDN'!E{d2_row}")
             self.assertEqual(ws_yr["C79"].value, f"='KKTNDN'!E{d3_row}")
 
+    def test_v24_phan_tich_rui_ro_ptrr_table3_addition(self) -> None:
+        """Giữ nguyên Bảng 1 & Bảng 2 trên PhanTich_RuiRo và tích hợp thêm Bảng 3 (PTRR: [152] vs [43], KCT, Vay 25%, Tiền tồn & lãi vay, Trả trước)."""
+        d_bctc = TaxDeclaration(
+            file_path="bctc2024.xml",
+            file_name="bctc2024.xml",
+            mst="0300000888",
+            ten_nnt="CTY GIA LAP PTRR",
+            ma_tkhai="BCTC",
+            ten_tkhai="Báo cáo tài chính",
+            ky_kkhai="2024",
+            tu_ngay=datetime.date(2024, 1, 1),
+            den_ngay=datetime.date(2024, 12, 31),
+            tax_type="BCTC",
+            indicators={
+                "110": 500_000_000,
+                "152": 80_000_000,
+                "312": 200_000_000,
+                "318": 50_000_000,
+                "320": 300_000_000,
+                "322": 40_000_000,
+                "411": 1_000_000_000,
+                "421": 150_000_000,
+            },
+            kqkd_indicators={"01": 2_000_000_000, "10": 2_000_000_000, "11": 1_200_000_000, "23": 20_000_000},
+        )
+        d_gt = TaxDeclaration(
+            file_path="gt2024.xml",
+            file_name="gt2024.xml",
+            mst="0300000888",
+            ten_nnt="CTY GIA LAP PTRR",
+            ma_tkhai="842",
+            ten_tkhai="01/GTGT",
+            ky_kkhai="Q4/2024",
+            tu_ngay=datetime.date(2024, 10, 1),
+            den_ngay=datetime.date(2024, 12, 31),
+            tax_type="GTGT",
+            indicators={"ct26": 100_000_000, "ct24": 50_000_000, "ct25": 50_000_000, "ct43": 75_000_000},
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_x = os.path.join(tmpdir, "ptrr_v24.xlsx")
+            export_to_excel([d_bctc, d_gt], out_x)
+            wb = openpyxl.load_workbook(out_x, data_only=False)
+            ws = wb["PhanTich_RuiRo"]
+            # Bảng 1 & Bảng 2 vẫn giữ nguyên
+            self.assertIn("PHÂN TÍCH TỶ TRỌNG GIÁ VỐN", str(ws["A3"].value))
+            self.assertIn("THEO DÕI CHỈ TIÊU TRỌNG YẾU", str(ws["A8"].value))
+            # Bảng 3 tích hợp mới ở phía dưới
+            sec3_titles = [str(ws.cell(r, 1).value or "") for r in range(1, ws.max_row + 1)]
+            sec3_idx = next(i + 1 for i, t in enumerate(sec3_titles) if t.startswith("3. CÁC CHỈ SỐ CẢNH BÁO RỦI RO CHÉO"))
+            data_r = sec3_idx + 2
+            self.assertEqual(ws.cell(data_r, 2).value, 2024)
+            self.assertIn("='BCTC'!", str(ws.cell(data_r, 3).value))  # [110]
+            self.assertIn("='BCTC'!", str(ws.cell(data_r, 8).value))  # [152]
+            self.assertEqual(ws.cell(data_r, 9).value, "='2024'!C24")  # [43]
+            self.assertEqual(ws.cell(data_r, 10).value, f"=H{data_r}-I{data_r}")
+            self.assertIn("CẦN RÀ SOÁT KCT", str(ws.cell(data_r, 11).value))
+            self.assertIn("VAY > 25% VCSH", str(ws.cell(data_r, 12).value))
+            self.assertIn("TIỀN TỒN LỚN CÓ LÃI VAY", str(ws.cell(data_r, 13).value))
+
 
 if __name__ == "__main__":
     unittest.main()
