@@ -2831,6 +2831,150 @@ class TestTaxXmlToExcel(unittest.TestCase):
             self.assertIn("VAY > 25% VCSH", str(ws.cell(data_r, 12).value))
             self.assertIn("TIỀN TỒN LỚN CÓ LÃI VAY", str(ws.cell(data_r, 13).value))
 
+    def test_pl_nq204_and_nd92_vat_reduction_post_fields(self) -> None:
+        xml_content = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu>
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>842</maTKhai><tenTKhai>Tờ khai thuế GTGT</tenTKhai><KyKKhaiThue><kyKKhai>Q1/2025</kyKKhai></KyKKhaiThue></TKhaiThue>
+      <NNT><mst>0109000001</mst><tenNNT>CONG TY MAU A</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh><ct23>10000000</ct23></CTieuTKhaiChinh>
+    <PLuc>
+      <PL_NQ204_GTGT>
+        <HH_DV_MuaVaoTrongKy>
+          <BangKeTenHHDV><tenHHDVMuaVao>Vat tu A</tenHHDVMuaVao><giaTriHHDVMuaVao>5000000</giaTriHHDVMuaVao><thueGTGTHHDV>400000</thueGTGTHHDV></BangKeTenHHDV>
+          <tongCongGiaTriHHDVMuaVao>5000000</tongCongGiaTriHHDVMuaVao>
+        </HH_DV_MuaVaoTrongKy>
+        <HH_DV_BanRaTrongKy>
+          <BangKeTenHHDV><tenHHDV>Dich vu B</tenHHDV><giaTriHHDV>10000000</giaTriHHDV><thueGTGTTheoQuyDinh>1000000</thueGTGTTheoQuyDinh><thueGTGTSauGiam>800000</thueGTGTSauGiam></BangKeTenHHDV>
+        </HH_DV_BanRaTrongKy>
+        <ChenhLech><ct9>200000</ct9></ChenhLech>
+      </PL_NQ204_GTGT>
+      <PL_ND92_GTGT>
+        <HH_DV_BanRaTrongKy>
+          <BangKeTenHHDV><tenHHDV>Dich vu C</tenHHDV><giaTriHHDV>2000000</giaTriHHDV></BangKeTenHHDV>
+        </HH_DV_BanRaTrongKy>
+      </PL_ND92_GTGT>
+    </PLuc>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = os.path.join(tmpdir, "nq204.xml")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(xml_content)
+            decl = parse_tax_xml(p)
+            self.assertIn("PL_NQ204_GTGT", decl.appendices)
+            self.assertIn("PL_ND92_GTGT", decl.appendices)
+            rows_204 = decl.appendices["PL_NQ204_GTGT"]
+            self.assertEqual(len(rows_204), 2)  # tongCong bị loại
+            self.assertEqual(rows_204[0]["nhom_phu_luc"], "MUA_VAO")
+            self.assertEqual(rows_204[1]["nhom_phu_luc"], "BAN_RA")
+            self.assertEqual(rows_204[1]["chenhLechThueGTGT"], 200000)
+
+    def test_bctc_tt133_cdtk_extraction_and_export(self) -> None:
+        xml_content = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu>
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>683</maTKhai><tenTKhai>Báo cáo tài chính (TT133/2016/TT-BTC)</tenTKhai><KyKKhaiThue><kyKKhai>2024</kyKKhai></KyKKhaiThue></TKhaiThue>
+      <NNT><mst>0109000002</mst><tenNNT>CONG TY MAU B</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh><SoCuoiNam><ct110>50000000</ct110></SoCuoiNam></CTieuTKhaiChinh>
+    <PLuc>
+      <PL_CDTK>
+        <SoDuDauKy><No><ct111>10000000</ct111></No><Co><ct334>5000000</ct334></Co></SoDuDauKy>
+        <SoPhatSinh><No><ct334>120000000</ct334></No><Co><ct334>125000000</ct334><ct421>30000000</ct421></Co></SoPhatSinh>
+        <SoDuCuoiKy><No><ct111>15000000</ct111></No><Co><ct334>10000000</ct334><ct421>30000000</ct421></Co></SoDuCuoiKy>
+      </PL_CDTK>
+    </PLuc>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = os.path.join(tmpdir, "bctc_133_cdtk.xml")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(xml_content)
+            decl = parse_tax_xml(p)
+            self.assertIn("PL_CDTK", decl.appendices)
+            cdtk = {r["ma_tk"]: r for r in decl.appendices["PL_CDTK"]}
+            self.assertEqual(cdtk["334"]["ps_co"], 125000000)
+            self.assertEqual(cdtk["334"]["du_cuoi_co"], 10000000)
+            self.assertEqual(decl.indicators.get("cdtk_421_du_cuoi_co"), 30000000)
+
+            out_x = os.path.join(tmpdir, "out_cdtk.xlsx")
+            export_to_excel([decl], out_x, include_appendices=True)
+            wb = openpyxl.load_workbook(out_x)
+            self.assertIn("PL_PL_CDTK", wb.sheetnames)
+            wb.close()
+
+    def test_01_cnkd_extraction_and_export(self) -> None:
+        xml_content = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu>
+  <HSoKhaiThue>
+    <TTinChung><TTinTKhaiThue>
+      <TKhaiThue><maTKhai>1266</maTKhai><tenTKhai>Mẫu 01/CNKD (TT50/2026)</tenTKhai><KyKKhaiThue><kyKKhai>Q1/2026</kyKKhai></KyKKhaiThue></TKhaiThue>
+      <NNT><mst>0109000003</mst><tenNNT>HO KINH DOANH MAU</tenNNT></NNT>
+    </TTinTKhaiThue></TTinChung>
+    <CTieuTKhaiChinh>
+      <KinhDoanhDiaDiemCoDinh>
+        <DoanhThuThueGTGTTNCN>
+          <CTietDoanhThu><tenNganhNghe>Ban le tap hoa</tenNganhNghe><doanhThuGTGT>100000000</doanhThuGTGT><thueGTGT>1000000</thueGTGT></CTietDoanhThu>
+        </DoanhThuThueGTGTTNCN>
+      </KinhDoanhDiaDiemCoDinh>
+    </CTieuTKhaiChinh>
+  </HSoKhaiThue>
+</HSoThueDTu>"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p = os.path.join(tmpdir, "cnkd.xml")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(xml_content)
+            decl = parse_tax_xml(p)
+            self.assertIn("01_CNKD", decl.appendices)
+            self.assertEqual(decl.appendices["01_CNKD"][0]["doanhThuGTGT"], 100000000)
+            out_x = os.path.join(tmpdir, "out_cnkd.xlsx")
+            export_to_excel([decl], out_x, include_appendices=True)
+            wb = openpyxl.load_workbook(out_x)
+            self.assertIn("PL_01_CNKD", wb.sheetnames)
+            wb.close()
+
+    def test_file_anonymizer_xml_and_excel(self) -> None:
+        from file_anonymizer import AnonymizerContext, anonymize_excel_file, anonymize_xml_file
+
+        xml_in_txt = """<?xml version="1.0" encoding="UTF-8"?>
+<HSoThueDTu><HSoKhaiThue><TTinChung><TTinTKhaiThue>
+  <NNT><mst>0109888777</mst><tenNNT>Công ty TNHH Gia Lap Test</tenNNT><dchiNNT>123 Duong ABC</dchiNNT></NNT>
+</TTinTKhaiThue></TTinChung><CTieuTKhaiChinh><ct23>5000000</ct23></CTieuTKhaiChinh></HSoKhaiThue></HSoThueDTu>"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            x_in = os.path.join(tmpdir, "in.xml")
+            x_out = os.path.join(tmpdir, "out.xml")
+            with open(x_in, "w", encoding="utf-8") as f:
+                f.write(xml_in_txt)
+            ctx = AnonymizerContext()
+            anonymize_xml_file(x_in, x_out, ctx=ctx)
+            with open(x_out, "r", encoding="utf-8") as f:
+                masked_xml = f.read()
+            self.assertNotIn("0109888777", masked_xml)
+            self.assertNotIn("Công ty TNHH Gia Lap Test", masked_xml)
+            self.assertIn("5000000", masked_xml)
+
+            e_in = os.path.join(tmpdir, "in.xlsx")
+            e_out = os.path.join(tmpdir, "out.xlsx")
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.append(["MST", "Tên công ty", "Số tiền", "Công thức"])
+            ws.append(["0109888777", "Công ty TNHH Gia Lap Test", 123456, "=C2*0.1"])
+            wb.save(e_in)
+
+            anonymize_excel_file(e_in, e_out, ctx=ctx)
+            wb2 = openpyxl.load_workbook(e_out, data_only=False)
+            ws2 = wb2.active
+            self.assertNotEqual(ws2["A2"].value, "0109888777")
+            self.assertEqual(ws2["A2"].value, ctx.mst_map["0109888777"])
+            self.assertEqual(ws2["B2"].value, ctx.company_map["Công ty TNHH Gia Lap Test"])
+            self.assertEqual(ws2["C2"].value, 123456)
+            self.assertEqual(ws2["D2"].value, "=C2*0.1")
+            wb2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

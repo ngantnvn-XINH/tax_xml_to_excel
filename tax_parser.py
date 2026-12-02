@@ -429,6 +429,144 @@ def _extract_bctc_pl_table(pl: ET.Element, pl_upper: str = "") -> List[Dict[str,
     return rows
 
 
+def _extract_cdtk_table(pl: ET.Element) -> List[Dict[str, Any]]:
+    """
+    Trích xuất Bảng Cân đối Tài khoản (PL_CDTK - TT133):
+    Khớp chính xác theo đường dẫn SoDuDauKy/(No|Co), SoPhatSinh/(No|Co), SoDuCuoiKy/(No|Co)
+    để tránh ghi đè khi thẻ <ct111>, <ct334>, <ct421>... lặp lại ở 6 cột.
+    """
+    buckets: Dict[str, Dict[str, Any]] = {}
+    section_map = (
+        ("SoDuDauKy", "No", "du_dau_no"),
+        ("SoDuDauKy", "Co", "du_dau_co"),
+        ("SoPhatSinh", "No", "ps_no"),
+        ("SoPhatSinh", "Co", "ps_co"),
+        ("SoDuCuoiKy", "No", "du_cuoi_no"),
+        ("SoDuCuoiKy", "Co", "du_cuoi_co"),
+    )
+    for sec_tag, side_tag, field_key in section_map:
+        sec_node = find_child(pl, sec_tag)
+        if sec_node is None:
+            continue
+        side_node = find_child(sec_node, side_tag)
+        if side_node is None:
+            continue
+        for ch in side_node:
+            if len(ch) > 0:
+                continue
+            tag = strip_ns(ch.tag)
+            m = re.fullmatch(r"(?:ct|ms|tk)?(\d+[a-zA-Z]?)", tag)
+            if not m:
+                continue
+            ma_tk = m.group(1)
+            val = parse_value(ch.text)
+            if val is None:
+                val = 0
+            rec = buckets.setdefault(
+                ma_tk,
+                {
+                    "ma_tk": ma_tk,
+                    "du_dau_no": 0,
+                    "du_dau_co": 0,
+                    "ps_no": 0,
+                    "ps_co": 0,
+                    "du_cuoi_no": 0,
+                    "du_cuoi_co": 0,
+                },
+            )
+            rec[field_key] = val
+
+    # Chỉ giữ các tài khoản có ít nhất 1 cột khác 0 hoặc là TK trọng yếu
+    rows: List[Dict[str, Any]] = []
+    for ma_tk in sorted(buckets.keys(), key=lambda x: (len(x), x)):
+        rec = buckets[ma_tk]
+        if any(rec[k] not in (0, 0.0, None, "") for k in ("du_dau_no", "du_dau_co", "ps_no", "ps_co", "du_cuoi_no", "du_cuoi_co")):
+            rows.append(rec)
+    return rows
+
+
+def _extract_vat_reduction_pl(pl: ET.Element, pl_upper: str) -> List[Dict[str, Any]]:
+    """
+    Trích xuất chuẩn hóa phụ lục giảm thuế GTGT 8% qua 5 giai đoạn:
+    PL_ND92_GTGT, PL_NQ43_GTGT, PL_NQ101_GTGT, PL_NQ142_GTGT, PL_NQ204_GTGT.
+    - Tách rõ nhóm MUA_VAO / BAN_RA.
+    - Loại trừ dòng tổng cộng (tongCong...) để tránh cộng đúp.
+    - Gắn trường ChenhLech/ct9 (chenhLechThueGTGT) vào dòng BAN_RA cuối cùng (theo cơ chế TAX_HELPER).
+    """
+    rows: List[Dict[str, Any]] = []
+    group_specs = (
+        ("HH_DV_MuaVaoTrongKy", "MUA_VAO"),
+        ("HH_DV_BanRaTrongKy", "BAN_RA"),
+    )
+
+    def _collect_from_container(node: ET.Element, group_label: str) -> None:
+        for ch in node:
+            tag_l = strip_ns(ch.tag).lower()
+            if tag_l.startswith("tongcong"):
+                continue
+            if len(ch) > 0:
+                if any(len(gc) > 0 for gc in ch):
+                    _collect_from_container(ch, group_label)
+                else:
+                    flat = flatten_element(ch, include_aliases=False)
+                    if flat:
+                        rows.append({"nhom_phu_luc": group_label, **flat})
+
+    for container_tag, label in group_specs:
+        cnode = find_child(pl, container_tag)
+        if cnode is not None:
+            _collect_from_container(cnode, label)
+
+    # Nếu XML không bọc trong HH_DV_MuaVaoTrongKy / HH_DV_BanRaTrongKy (ví dụ cấu trúc phẳng theo BangKeTenHHDV)
+    if not rows:
+        return []
+
+    # Xử lý post_fields: ChenhLech/ct9 hoặc chenhLechThueGTGT nằm ngoài bảng kê
+    chenh_lech_val: Any = None
+    cl_node = find_child(pl, "ChenhLech")
+    if cl_node is not None:
+        txt = find_descendant_text(cl_node, "ct9") or find_descendant_text(cl_node, "chenhLechThueGTGT")
+        if txt:
+            chenh_lech_val = parse_value(txt)
+    if chenh_lech_val is None:
+        txt = find_descendant_text(pl, "chenhLechThueGTGT")
+        if txt:
+            chenh_lech_val = parse_value(txt)
+
+    if chenh_lech_val is not None and rows:
+        ban_ra_indices = [i for i, r in enumerate(rows) if r.get("nhom_phu_luc") == "BAN_RA"]
+        target_idx = ban_ra_indices[-1] if ban_ra_indices else len(rows) - 1
+        rows[target_idx]["chenhLechThueGTGT"] = chenh_lech_val
+
+    return rows
+
+
+def _extract_01_cnkd_rows(ctieu_node: Optional[ET.Element]) -> List[Dict[str, Any]]:
+    """Trích xuất chi tiết doanh thu/thuế theo từng nhóm ngành nghề trên tờ khai 01/CNKD (473/1240/1266)."""
+    if ctieu_node is None:
+        return []
+    rows: List[Dict[str, Any]] = []
+    group_tags = (
+        ("KinhDoanhDiaDiemCoDinh", "I. Kinh doanh tại địa điểm cố định"),
+        ("KinhDoanhKhongDiaDiemCoDinh", "II. Kinh doanh không tại địa điểm cố định"),
+        ("KinhDoanhThuongMaiDienTu", "III. Kinh doanh TMĐT / Nền tảng số"),
+    )
+    for gtag, glabel in group_tags:
+        gnode = None
+        for node in ctieu_node.iter():
+            if strip_ns(node.tag) == gtag:
+                gnode = node
+                break
+        if gnode is None:
+            continue
+        for sub in gnode.iter():
+            if strip_ns(sub.tag) in ("CTietDoanhThu", "ChiTietDoanhThu", "CTietNganhNghe"):
+                flat = flatten_element(sub, include_aliases=False)
+                if flat:
+                    rows.append({"nhom_kinh_doanh": glabel, **flat})
+    return rows
+
+
 def extract_appendices(pluc_elem: Optional[ET.Element]) -> Dict[str, List[Dict[str, Any]]]:
     """
     Trích xuất dữ liệu dạng bảng từ thẻ <PLuc>.
@@ -470,6 +608,20 @@ def extract_appendices(pluc_elem: Optional[ET.Element]) -> Dict[str, List[Dict[s
             bctc_rows = _extract_bctc_pl_table(pl, pl_upper)
             if bctc_rows:
                 result[pl_name] = bctc_rows
+                continue
+
+        # 1b. Xử lý chuyên biệt cho PL_CDTK (Bảng cân đối tài khoản BCTC TT133)
+        if pl_upper == "PL_CDTK" or "CDTK" in pl_upper:
+            cdtk_rows = _extract_cdtk_table(pl)
+            if cdtk_rows:
+                result[pl_name] = cdtk_rows
+                continue
+
+        # 1c. Xử lý chuyên biệt cho chuỗi Phụ lục giảm thuế GTGT 8% (ND92, NQ43, NQ101, NQ142, NQ204)
+        if any(tag in pl_upper for tag in ("PL_ND92", "PL_NQ43", "PL_NQ101", "PL_NQ142", "PL_NQ204")):
+            vat_red_rows = _extract_vat_reduction_pl(pl, pl_upper)
+            if vat_red_rows:
+                result[pl_name] = vat_red_rows
                 continue
 
         # 2. Xử lý chuyên biệt cho PL01_KHBS (Tờ khai bổ sung tổng hợp 01/KHBS)
@@ -950,6 +1102,21 @@ def parse_tax_xml(file_path: str) -> TaxDeclaration:
         indicators["_ntnn_tong_thue"] = ntnn_m["tong_thue"]
         indicators["_ntnn_schema"] = ntnn_m["schema"]
         indicators["_ntnn_rows"] = ntnn_rows
+
+    # Bổ sung trích xuất chi tiết ngành nghề 01/CNKD (473 / 1240 / 1266)
+    if ma_tkhai in ("473", "1240", "1266") or "01/CNKD" in (ten_tkhai or "").upper() or "01/CNKD" in (mo_ta_bmau or "").upper():
+        cnkd_rows = _extract_01_cnkd_rows(ctieu_node)
+        if cnkd_rows and "01_CNKD" not in appendices:
+            appendices["01_CNKD"] = cnkd_rows
+
+    # Bổ sung chỉ tiêu tóm tắt từ PL_CDTK (TT133) phục vụ đối chiếu Tiêu chí 21 & Thuế nhà thầu
+    for pl_k, pl_rows in appendices.items():
+        if "CDTK" in pl_k.upper() and pl_rows:
+            for r in pl_rows:
+                tk = str(r.get("ma_tk", ""))
+                if tk in ("334", "353", "421", "331", "1122", "635", "642", "242"):
+                    for col_k in ("du_dau_no", "du_dau_co", "ps_no", "ps_co", "du_cuoi_no", "du_cuoi_co"):
+                        indicators[f"cdtk_{tk}_{col_k}"] = r.get(col_k, 0)
 
     return TaxDeclaration(
         file_path=file_path,

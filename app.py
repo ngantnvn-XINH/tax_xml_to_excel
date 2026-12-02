@@ -107,6 +107,14 @@ class TaxXmlToExcelApp:
         )
         self.btn_export_tncn.pack(side=tk.RIGHT)
 
+        self.btn_anonymize = ttk.Button(
+            bottom_frame,
+            text="ẨN DANH FILE (EXCEL/XML)",
+            command=self.run_file_anonymizer,
+            width=24,
+        )
+        self.btn_anonymize.pack(side=tk.RIGHT, padx=(0, 6))
+
         # Vùng thân cuộn dọc mượt mà (hỗ trợ con lăn chuột)
         scroll_wrap = ttk.Frame(self.root)
         scroll_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
@@ -921,6 +929,40 @@ class TaxXmlToExcelApp:
                 self.root.after(0, on_err)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def run_file_anonymizer(self) -> None:
+        from file_anonymizer import anonymize_files
+
+        paths = filedialog.askopenfilenames(
+            title="Chọn file Excel (.xlsx) hoặc XML (.xml) cần ẩn danh thông tin",
+            filetypes=[("Excel & XML", "*.xlsx *.xml"), ("Excel", "*.xlsx"), ("XML", "*.xml")],
+        )
+        if not paths:
+            return
+        out_dir = filedialog.askdirectory(title="Chọn thư mục lưu file sau khi ẩn danh")
+        if not out_dir:
+            return
+
+        save_map = messagebox.askyesno(
+            "Lưu bảng ánh xạ?",
+            "Bạn có muốn lưu file JSON ánh xạ (dùng để đối chiếu ngược nội bộ trên máy cá nhân) không?",
+        )
+        map_path = os.path.join(out_dir, "anonymize_mapping_LOCAL_ONLY.json") if save_map else None
+
+        try:
+            outs, ctx = anonymize_files(list(paths), out_dir, save_map_path=map_path)
+            msg = (
+                f"Đã ẩn danh {len(outs)} file và lưu vào:\n{out_dir}\n\n"
+                f"- MST đã che: {len(ctx.mst_map)}\n"
+                f"- Công ty/Đơn vị đã che: {len(ctx.company_map)}\n"
+                f"- Cá nhân/NPT đã che: {len(ctx.person_map)}\n"
+                f"- CCCD/CMND đã che: {len(ctx.cccd_map)}"
+            )
+            if map_path:
+                msg += f"\n- Bảng ánh xạ nội bộ: {map_path}"
+            messagebox.showinfo("Hoàn tất Ẩn danh File", msg)
+        except Exception as exc:
+            messagebox.showerror("Lỗi Ẩn danh File", f"Không thể ẩn danh file:\n{exc}")
 
 
 def main() -> None:
